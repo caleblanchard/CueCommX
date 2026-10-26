@@ -1,6 +1,10 @@
 import ActivityKit
 import SwiftUI
+import UIKit
 import WidgetKit
+
+/// CueCommX primary, matching packages/design-tokens/theme.css.
+private let cuePrimary = Color(red: 0.376, green: 0.871, blue: 0.984)
 
 // MARK: - Status Badge
 
@@ -15,9 +19,9 @@ private struct StatusBadge: View {
         return "UNARMED"
     }
     private var color: Color {
-        if isTalking { return .red }
-        if isArmed   { return .green }
-        return Color(white: 0.5)
+        if isTalking { return Color(uiColor: .systemRed) }
+        if isArmed   { return Color(uiColor: .systemGreen) }
+        return Color(uiColor: .secondaryLabel)
     }
     private var icon: String {
         if isTalking { return "mic.fill" }
@@ -51,8 +55,8 @@ private struct ChannelChip: View {
             .lineLimit(1)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(active ? Color.blue.opacity(0.22) : Color.white.opacity(0.1))
-            .foregroundStyle(active ? Color.blue : Color.white.opacity(0.75))
+            .background(active ? cuePrimary.opacity(0.22) : Color(uiColor: .tertiarySystemFill))
+            .foregroundStyle(active ? cuePrimary : Color(uiColor: .secondaryLabel))
             .clipShape(Capsule())
     }
 }
@@ -68,7 +72,7 @@ private struct TalkButton: View {
         Group {
             if #available(iOS 17.0, *) {
                 Button(intent: ToggleTalkIntent()) { talkLabel }
-                    .tint(isTalking ? .red : .blue)
+                    .tint(isTalking ? Color(uiColor: .systemRed) : cuePrimary)
                     .disabled(!isArmed)
             } else {
                 talkLabel.foregroundStyle(isArmed ? .primary : .secondary)

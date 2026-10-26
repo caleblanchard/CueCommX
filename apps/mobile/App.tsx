@@ -4,6 +4,7 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Slider from "@react-native-community/slider";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   AppState,
   type AppStateStatus,
@@ -63,6 +64,8 @@ import type {
 } from "@cuecommx/protocol";
 
 import { resolveTalkGesture, type MobileTalkMode } from "./src/mobile-controls";
+import { getLocalLevel, setLocalLevel, subscribeLocalLevel, useLocalLevel } from "./src/level-store";
+import { mobileColors } from "./src/mobile-theme";
 import { deferMobileOperation } from "./src/mobile-feedback";
 import {
   createMobileMediaController,
@@ -161,7 +164,7 @@ function getConnectionBadge(
     case "reconnecting":
       return {
         label: "Reconnecting",
-        toneClassName: "border-amber-700 bg-amber-950 text-amber-300",
+        toneClassName: "border-warning/40 bg-warning/10 text-warning",
       };
     case "connecting":
       return {
@@ -171,7 +174,7 @@ function getConnectionBadge(
     case "closed":
       return {
         label: "Disconnected",
-        toneClassName: "border-amber-700 bg-amber-950 text-amber-300",
+        toneClassName: "border-warning/40 bg-warning/10 text-warning",
       };
     default:
       return {
@@ -229,11 +232,13 @@ function ActionButton({
   disabled,
   label,
   onPress,
+  testID,
   tone = "primary",
 }: {
   disabled?: boolean;
   label: string;
   onPress: () => void;
+  testID?: string;
   tone?: "primary" | "secondary";
 }) {
   const className =
@@ -251,9 +256,129 @@ function ActionButton({
       className={`${className} ${disabled ? "opacity-50" : ""}`}
       disabled={disabled}
       onPress={onPress}
+      testID={testID}
     >
       <Text className={textClassName}>{label}</Text>
     </Pressable>
+  );
+}
+
+function MicLevelBadge() {
+  const level = useLocalLevel();
+
+  return (
+    <View
+      accessibilityLabel={`Microphone level ${level} percent`}
+      accessible
+      className="items-end gap-1"
+    >
+      <View className="flex-row items-center gap-1">
+        <Mic color={mobileColors.primary} size={10} />
+        <Text className="text-micro font-semibold text-primary">{level}%</Text>
+      </View>
+      <View className="h-1.5 w-16 overflow-hidden rounded-full bg-secondary/80">
+        <View
+          className="h-full rounded-full bg-primary"
+          style={{ width: `${Math.max(2, level)}%` }}
+        />
+      </View>
+    </View>
+  );
+}
+
+function MicLevelMeter({ audioReady }: { audioReady: boolean }) {
+  const level = useLocalLevel();
+
+  return (
+    <View className="gap-2" accessible accessibilityLabel={`Mic level ${level} percent`}>
+      <View className="flex-row items-center justify-between">
+        <Text className="text-xs font-semibold uppercase tracking-control text-muted-foreground">
+          Mic level
+        </Text>
+        <Text className="text-xs font-semibold text-foreground">{level}%</Text>
+      </View>
+      <View className="h-3 overflow-hidden rounded-full bg-secondary/80">
+        <View
+          className="h-full rounded-full bg-primary"
+          style={{ width: `${audioReady ? Math.max(4, level) : 0}%` }}
+        />
+      </View>
+    </View>
+  );
+}
+
+function MicLevelBar() {
+  const level = useLocalLevel();
+
+  return (
+    <View className="mt-2 h-3 overflow-hidden rounded-full bg-secondary/80">
+      <View className="h-full rounded-full bg-primary" style={{ width: `${Math.max(4, level)}%` }} />
+    </View>
+  );
+}
+
+function MobileTabBar({
+  activeTab,
+  onChange,
+  placement,
+  showAudioWarning,
+}: {
+  activeTab: "channels" | "settings";
+  onChange: (tab: "channels" | "settings") => void;
+  placement: "top" | "bottom";
+  showAudioWarning: boolean;
+}) {
+  const items = [
+    { id: "channels" as const, label: "Channels", icon: Mic },
+    { id: "settings" as const, label: "Settings", icon: Settings },
+  ];
+
+  return (
+    <View
+      accessibilityRole="tablist"
+      className={`flex-row bg-card/95 ${
+        placement === "top" ? "border-b border-border" : "border-t border-border"
+      }`}
+    >
+      {items.map(({ id, label, icon: Icon }) => {
+        const selected = activeTab === id;
+        return (
+          <Pressable
+            accessibilityLabel={label}
+            accessibilityRole="tab"
+            accessibilityState={{ selected }}
+            className={`flex-1 items-center justify-center gap-0.5 ${
+              placement === "top" ? "min-h-control py-2" : "py-2.5"
+            }`}
+            key={id}
+            onPress={() => onChange(id)}
+            testID={`${id}-tab`}
+          >
+            <Icon
+              color={selected ? mobileColors.primary : mobileColors.mutedForeground}
+              size={placement === "top" ? 20 : 22}
+            />
+            <Text
+              className={`text-micro font-semibold uppercase tracking-control ${
+                selected ? "text-primary" : "text-muted-foreground"
+              }`}
+            >
+              {label}
+            </Text>
+            {selected ? (
+              <View className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-primary" />
+            ) : null}
+            {showAudioWarning && id === "settings" ? (
+              <View
+                className={`absolute h-2 w-2 rounded-full bg-danger ${
+                  placement === "top" ? "right-10 top-1.5" : "right-6 top-2"
+                }`}
+              />
+            ) : null}
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -277,6 +402,7 @@ function ChannelPermissionCard({
   onTalkPress,
   onVolumeChange,
   role,
+  screenReaderEnabled,
   talkReady,
   talkMode,
   unreadCount,
@@ -301,12 +427,15 @@ function ChannelPermissionCard({
   onTalkPress: (phase: "press-in" | "press-out" | "tap") => void;
   onVolumeChange: (value: number) => void;
   role?: string;
+  screenReaderEnabled: boolean;
   talkReady: boolean;
   talkMode: MobileTalkMode;
   unreadCount: number;
   volumePercent: number;
 }) {
   const [signalMenuOpen, setSignalMenuOpen] = useState(false);
+  const insets = useSafeAreaInsets();
+  const tapToTalk = talkMode === "momentary" && screenReaderEnabled;
   const isProgram = channelType === "program";
   const hideTalk = isProgram && !isSource;
   const talkBlocked = isAllPageBlocked;
@@ -322,9 +451,13 @@ function ChannelPermissionCard({
         ? "Talking"
         : !talkReady && canTalk
           ? "Arm audio"
-          : talkMode === "momentary"
-            ? "Hold to talk"
-            : "Toggle talk";
+          : tapToTalk
+            ? isTalking
+              ? "Tap to stop"
+              : "Tap to talk"
+            : talkMode === "momentary"
+              ? "Hold to talk"
+              : "Toggle talk";
 
   return (
     <View className="overflow-hidden rounded-xl border border-border bg-background/60">
@@ -333,22 +466,22 @@ function ChannelPermissionCard({
         <View className="flex-row items-center gap-2">
           <Text className="text-base font-semibold text-foreground">{name}</Text>
           {isGlobal ? (
-            <Globe accessibilityLabel="Global channel" color="#94a3b8" size={16} />
+            <Globe accessibilityLabel="Global channel" color={mobileColors.mutedForeground} size={16} />
           ) : null}
           {isProgram ? (
-            <View className="flex-row items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5">
-              <Radio color="#fbbf24" size={10} />
-              <Text className="text-[10px] font-semibold uppercase tracking-control text-amber-400">Program</Text>
+            <View className="flex-row items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5">
+              <Radio color={mobileColors.warning} size={10} />
+              <Text className="text-micro font-semibold uppercase tracking-control text-warning">Program</Text>
             </View>
           ) : null}
           {isVoxMode && canTalk ? (
             <View className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5">
-              <Text className="text-[10px] font-semibold uppercase tracking-control text-primary">VOX</Text>
+              <Text className="text-micro font-semibold uppercase tracking-control text-primary">VOX</Text>
             </View>
           ) : null}
           {isRecording ? (
-            <View className="rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5">
-              <Text className="text-[10px] font-semibold uppercase tracking-control text-destructive">● REC</Text>
+            <View className="rounded-full border border-danger/30 bg-danger/10 px-2 py-0.5">
+              <Text className="text-micro font-semibold uppercase tracking-control text-danger">● REC</Text>
             </View>
           ) : null}
         </View>
@@ -359,7 +492,7 @@ function ChannelPermissionCard({
             }`}
           >
             <Text
-              className={`text-[11px] font-semibold uppercase tracking-control ${
+              className={`text-micro font-semibold uppercase tracking-control ${
                 canListen ? "text-success" : "text-muted-foreground"
               }`}
             >
@@ -377,7 +510,7 @@ function ChannelPermissionCard({
               }`}
             >
               <Text
-                className={`text-[11px] font-semibold uppercase tracking-control ${
+                className={`text-micro font-semibold uppercase tracking-control ${
                   canTalk ? "text-primary" : "text-muted-foreground"
                 }`}
               >
@@ -387,8 +520,8 @@ function ChannelPermissionCard({
           ) : null}
           {!hideTalk ? (
             <View className="rounded-full border border-border bg-secondary/70 px-3 py-1">
-              <Text className="text-[11px] font-semibold uppercase tracking-control text-muted-foreground">
-                {talkMode === "momentary" ? "Momentary PTT" : "Latched Talk"}
+              <Text className="text-micro font-semibold uppercase tracking-control text-muted-foreground">
+                {tapToTalk ? "Tap to talk" : talkMode === "momentary" ? "Momentary PTT" : "Latched Talk"}
               </Text>
             </View>
           ) : null}
@@ -396,7 +529,9 @@ function ChannelPermissionCard({
 
         <View className="flex-row gap-3">
           <Pressable
+            accessibilityLabel={`${isListening ? "Stop listening to" : "Listen to"} ${name}`}
             accessibilityRole="button"
+            accessibilityState={{ disabled: !listenEnabled, selected: isListening }}
             className={`min-h-touch flex-1 items-center justify-center rounded-xl border px-4 py-3 ${
               isListening
                 ? "border-success/40 bg-success/15"
@@ -415,14 +550,31 @@ function ChannelPermissionCard({
           </Pressable>
           {!hideTalk ? (
             <Pressable
+              accessibilityHint={
+                tapToTalk || talkMode === "latched"
+                  ? "Double tap to start or stop talking."
+                  : "Double tap and hold to talk."
+              }
+              accessibilityLabel={`${talkLabel} ${name}`}
               accessibilityRole="button"
+              accessibilityState={{ disabled: !talkEnabled, selected: isTalking }}
               className={`min-h-touch flex-1 items-center justify-center rounded-xl px-4 py-3 shadow-command ${
                 isTalking ? "bg-primary/80" : "bg-primary"
               } ${talkEnabled ? "" : "opacity-50"}`}
               disabled={!talkEnabled}
-              onPress={talkMode === "latched" ? () => onTalkPress("tap") : undefined}
-              onPressIn={talkMode === "momentary" ? () => onTalkPress("press-in") : undefined}
-              onPressOut={talkMode === "momentary" ? () => onTalkPress("press-out") : undefined}
+              onPress={
+                talkMode === "latched" || tapToTalk ? () => onTalkPress("tap") : undefined
+              }
+              onPressIn={
+                talkMode === "momentary" && !tapToTalk
+                  ? () => onTalkPress("press-in")
+                  : undefined
+              }
+              onPressOut={
+                talkMode === "momentary" && !tapToTalk
+                  ? () => onTalkPress("press-out")
+                  : undefined
+              }
             >
               <Text className="text-sm font-semibold uppercase tracking-control text-primary-foreground">
                 {talkLabel}
@@ -432,60 +584,88 @@ function ChannelPermissionCard({
         </View>
 
         {canSignal ? (
-          <View>
+          <>
             <Pressable
+              accessibilityLabel={`Signal ${name}`}
               accessibilityRole="button"
-              className="items-center rounded-xl border border-border bg-secondary px-4 py-2"
-              onPress={() => setSignalMenuOpen(!signalMenuOpen)}
+              accessibilityState={{ expanded: signalMenuOpen }}
+              className="min-h-control items-center justify-center rounded-xl border border-border bg-secondary px-4"
+              onPress={() => setSignalMenuOpen(true)}
             >
-              <Text className="text-xs font-semibold uppercase tracking-control text-foreground">Signal</Text>
+              <Text className="text-xs font-semibold uppercase tracking-control text-foreground">
+                Signal
+              </Text>
             </Pressable>
-            {signalMenuOpen ? (
-              <View className="mt-2 gap-1 rounded-xl border border-border bg-card p-2">
+            <Modal
+              animationType="fade"
+              onRequestClose={() => setSignalMenuOpen(false)}
+              transparent
+              visible={signalMenuOpen}
+            >
+              <View className="flex-1 justify-end bg-black/60">
                 <Pressable
-                  className="rounded-lg px-3 py-2"
-                  onPress={() => { onSignal("call"); setSignalMenuOpen(false); }}
+                  accessibilityLabel="Dismiss signal menu"
+                  accessibilityRole="button"
+                  className="absolute inset-0"
+                  onPress={() => setSignalMenuOpen(false)}
+                />
+                <View
+                  accessibilityViewIsModal
+                  className="gap-1 rounded-t-2xl border-t border-border bg-card p-4"
+                  style={{ paddingBottom: insets.bottom + 16 }}
                 >
-                  <View className="flex-row items-center gap-2">
-                  <Phone color="#f87171" size={14} />
-                  <Text className="text-sm font-medium text-red-400">Call</Text>
+                  <Text className="pb-2 text-sm font-semibold text-foreground">
+                    Signal {name}
+                  </Text>
+                  {(
+                    [
+                      { label: "Call", tone: "text-danger", type: "call", icon: <Phone color={mobileColors.danger} size={18} /> },
+                      { label: "Standby", tone: "text-warning", type: "standby", icon: <Timer color={mobileColors.warning} size={18} /> },
+                      { label: "Go", tone: "text-success", type: "go", icon: <Check color={mobileColors.success} size={18} /> },
+                    ] as const
+                  ).map((item) => (
+                    <Pressable
+                      accessibilityLabel={`${item.label} signal`}
+                      accessibilityRole="button"
+                      className="min-h-touch flex-row items-center gap-3 rounded-xl px-3"
+                      key={item.type}
+                      onPress={() => {
+                        onSignal(item.type);
+                        setSignalMenuOpen(false);
+                      }}
+                    >
+                      {item.icon}
+                      <Text className={`text-base font-medium ${item.tone}`}>{item.label}</Text>
+                    </Pressable>
+                  ))}
+                  <Pressable
+                    accessibilityRole="button"
+                    className="mt-2 min-h-control items-center justify-center rounded-xl border border-border"
+                    onPress={() => setSignalMenuOpen(false)}
+                  >
+                    <Text className="text-sm font-semibold text-foreground">Cancel</Text>
+                  </Pressable>
                 </View>
-                </Pressable>
-                <Pressable
-                  className="rounded-lg px-3 py-2"
-                  onPress={() => { onSignal("standby"); setSignalMenuOpen(false); }}
-                >
-                  <View className="flex-row items-center gap-2">
-                  <Timer color="#fbbf24" size={14} />
-                  <Text className="text-sm font-medium text-amber-400">Standby</Text>
-                </View>
-                </Pressable>
-                <Pressable
-                  className="rounded-lg px-3 py-2"
-                  onPress={() => { onSignal("go"); setSignalMenuOpen(false); }}
-                >
-                  <View className="flex-row items-center gap-2">
-                  <Check color="#4ade80" size={14} />
-                  <Text className="text-sm font-medium text-green-400">Go</Text>
-                </View>
-                </Pressable>
               </View>
-            ) : null}
-          </View>
+            </Modal>
+          </>
         ) : null}
 
         <Pressable
+          accessibilityLabel={
+            unreadCount > 0 ? `Chat ${name}, ${unreadCount} unread` : `Chat ${name}`
+          }
           accessibilityRole="button"
-          className="flex-row items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2"
+          className="min-h-control flex-row items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4"
           onPress={onChat}
         >
           <View className="flex-row items-center gap-1.5">
-            <MessageCircle color="#f8fafc" size={14} />
+            <MessageCircle color={mobileColors.foreground} size={14} />
             <Text className="text-xs font-semibold uppercase tracking-control text-foreground">Chat</Text>
           </View>
           {unreadCount > 0 ? (
-            <View className="h-5 min-w-[20px] items-center justify-center rounded-full bg-destructive px-1">
-              <Text className="text-[10px] font-bold text-white">{unreadCount}</Text>
+            <View className="h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1">
+              <Text className="text-micro font-bold text-danger-foreground">{unreadCount}</Text>
             </View>
           ) : null}
         </Pressable>
@@ -498,8 +678,9 @@ function ChannelPermissionCard({
             <Text className="text-xs font-semibold text-foreground">{volumePercent}%</Text>
           </View>
           <Slider
+            accessibilityLabel={`${name} monitor level`}
             disabled={!canListen}
-            maximumTrackTintColor="#334155"
+            maximumTrackTintColor={mobileColors.track}
             maximumValue={100}
             minimumTrackTintColor={color}
             minimumValue={0}
@@ -524,6 +705,9 @@ export default function App() {
   const [username, setUsername] = useState("");
   const [pin, setPin] = useState("");
   const [appLifecycleState, setAppLifecycleState] = useState<AppStateStatus>(AppState.currentState);
+  const [screenReaderEnabled, setScreenReaderEnabled] = useState(false);
+  const announcedRealtimeStateRef = useRef(state.realtimeState);
+  const announcedErrorRef = useRef<string | undefined>(undefined);
   const [audioArmed, setAudioArmed] = useState(false);
   const [audioBusy, setAudioBusy] = useState(false);
   const [audioError, setAudioError] = useState<string>();
@@ -531,7 +715,6 @@ export default function App() {
   const [audioReady, setAudioReady] = useState(false);
   const [channelVolumes, setChannelVolumes] = useState<Record<string, number>>({});
   const [hapticsAvailable, setHapticsAvailable] = useState(true);
-  const [inputLevel, setInputLevel] = useState(0);
   const [masterVolume, setMasterVolume] = useState(100);
   const [remoteTalkers, setRemoteTalkers] = useState<MobileRemoteTalkerSnapshot[]>([]);
   const [runtimeNotice, setRuntimeNotice] = useState<string>();
@@ -1142,7 +1325,7 @@ export default function App() {
           return;
         }
 
-        setInputLevel(level);
+        setLocalLevel(level);
       },
       onRemoteTalkersChange: (talkers) => {
         if (!active) {
@@ -1176,7 +1359,7 @@ export default function App() {
       setChannelVolumes({});
       setConnectionQuality(null);
       setHapticsAvailable(true);
-      setInputLevel(0);
+      setLocalLevel(0);
       setMasterVolume(100);
       setRemoteTalkers([]);
       setRuntimeNotice(undefined);
@@ -1440,7 +1623,7 @@ export default function App() {
     setChannelVolumes({});
     setConnectionQuality(null);
     setHapticsAvailable(true);
-    setInputLevel(0);
+    setLocalLevel(0);
     setMasterVolume(100);
     setRemoteTalkers([]);
     setRuntimeNotice(undefined);
@@ -1652,11 +1835,12 @@ export default function App() {
     }
 
     const isTalking = state.operatorState?.talkChannelIds.includes(channelId) ?? false;
-    const action = resolveTalkGesture({
-      isTalking,
-      mode: talkMode,
-      phase,
-    });
+    const action =
+      resolveTalkGesture({
+        isTalking,
+        mode: talkMode,
+        phase,
+      }) ?? (talkMode === "momentary" && phase === "tap" ? (isTalking ? "stop" : "start") : undefined);
 
     if (!action) {
       return;
@@ -1751,7 +1935,7 @@ export default function App() {
     const startTime = Date.now();
 
     const interval = setInterval(() => {
-      const current = inputLevel;
+      const current = getLocalLevel();
       if (current > maxLevel) maxLevel = current;
 
       if (Date.now() - startTime >= 3000) {
@@ -1816,26 +2000,92 @@ export default function App() {
       return;
     }
 
-    if (inputLevel >= voxThreshold) {
-      if (voxHoldTimerRef.current) {
-        clearTimeout(voxHoldTimerRef.current);
-        voxHoldTimerRef.current = null;
+    function evaluateVox(): void {
+      if (getLocalLevel() >= voxThreshold) {
+        if (voxHoldTimerRef.current) {
+          clearTimeout(voxHoldTimerRef.current);
+          voxHoldTimerRef.current = null;
+        }
+        if (!voxTalkingRef.current) {
+          voxTalkingRef.current = true;
+          startTalkAll();
+        }
+      } else if (voxTalkingRef.current && !voxHoldTimerRef.current) {
+        voxHoldTimerRef.current = setTimeout(() => {
+          voxTalkingRef.current = false;
+          voxHoldTimerRef.current = null;
+          stopTalkAll();
+        }, 500);
       }
-      if (!voxTalkingRef.current) {
-        voxTalkingRef.current = true;
-        startTalkAll();
-      }
-    } else if (voxTalkingRef.current && !voxHoldTimerRef.current) {
-      voxHoldTimerRef.current = setTimeout(() => {
-        voxTalkingRef.current = false;
-        voxHoldTimerRef.current = null;
-        stopTalkAll();
-      }, 500);
     }
-  }, [inputLevel, voxEnabled, voxThreshold, audioReady, startTalkAll, stopTalkAll]);
+
+    evaluateVox();
+    return subscribeLocalLevel(evaluateVox);
+  }, [voxEnabled, voxThreshold, audioReady, startTalkAll, stopTalkAll]);
+
+  useEffect(() => {
+    let mounted = true;
+    void AccessibilityInfo.isScreenReaderEnabled().then((enabled) => {
+      if (mounted) {
+        setScreenReaderEnabled(enabled);
+      }
+    });
+    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", (enabled) => {
+      setScreenReaderEnabled(enabled);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (announcedRealtimeStateRef.current === state.realtimeState) {
+      return;
+    }
+    announcedRealtimeStateRef.current = state.realtimeState;
+    AccessibilityInfo.announceForAccessibility(getConnectionBadge(state.realtimeState).label);
+  }, [state.realtimeState]);
+
+  useEffect(() => {
+    const error = audioError ?? state.serverError ?? state.loginError ?? state.realtimeError;
+    // Android gets this from accessibilityLiveRegion on the error view.
+    if (Platform.OS === "ios" && error && error !== announcedErrorRef.current) {
+      AccessibilityInfo.announceForAccessibility(error);
+    }
+    announcedErrorRef.current = error;
+  }, [audioError, state.serverError, state.loginError, state.realtimeError]);
+
+  useEffect(() => {
+    if (runtimeNotice) {
+      AccessibilityInfo.announceForAccessibility(runtimeNotice);
+    }
+  }, [runtimeNotice]);
 
 
   const screen = state.session ? "intercom" : state.status ? "login" : "connect";
+  const arrangedChannels: ChannelInfo[] = channelOrder.length
+    ? channelOrder
+        .map((id) => visibleChannels.find((channel) => channel.id === id))
+        .filter((channel): channel is ChannelInfo => Boolean(channel))
+        .concat(
+          visibleChannels.filter((channel) => !new Set(channelOrder).has(channel.id)),
+        )
+    : visibleChannels;
+
+  function moveArrangedChannel(channelId: string, delta: number): void {
+    const index = arrangedChannels.findIndex((channel) => channel.id === channelId);
+    const nextIndex = index + delta;
+    if (index === -1 || nextIndex < 0 || nextIndex >= arrangedChannels.length) {
+      return;
+    }
+    const next = [...arrangedChannels];
+    const [moved] = next.splice(index, 1);
+    next.splice(nextIndex, 0, moved!);
+    setChannelOrder(next.map((channel) => channel.id));
+  }
+
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -1860,7 +2110,8 @@ export default function App() {
                       <Text className="text-lg font-semibold text-white">Scan QR Code</Text>
                       <Pressable
                         accessibilityLabel="Close scanner"
-                        className="rounded-full bg-white/15 px-4 py-2"
+                        accessibilityRole="button"
+                        className="min-h-control justify-center rounded-full bg-white/15 px-4"
                         onPress={() => setQrScanOpen(false)}
                       >
                         <Text className="text-sm font-medium text-white">Cancel</Text>
@@ -1894,7 +2145,7 @@ export default function App() {
                   {/* Header */}
                   <View className="items-center gap-4">
                     <View className="h-16 w-16 items-center justify-center rounded-2xl bg-primary/15">
-                      <Mic color="#5eead4" size={32} />
+                      <Mic color={mobileColors.primary} size={32} />
                     </View>
                     <Text className="text-3xl font-bold tracking-tight text-foreground">
                       CueCommX
@@ -1912,7 +2163,7 @@ export default function App() {
                           Nearby Servers
                         </Text>
                         {discoveryScanning ? (
-                          <ActivityIndicator color="#738094" size="small" />
+                          <ActivityIndicator color={mobileColors.mutedForeground} size="small" />
                         ) : null}
                       </View>
 
@@ -1925,7 +2176,7 @@ export default function App() {
                           onPress={() => void handleCheckServerUrl(server.url)}
                         >
                           <View className="h-10 w-10 items-center justify-center rounded-xl bg-primary/15">
-                            <Radio color="#5eead4" size={20} />
+                            <Radio color={mobileColors.primary} size={20} />
                           </View>
                           <View className="flex-1 gap-0.5">
                             <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
@@ -1935,7 +2186,7 @@ export default function App() {
                               {server.url}
                             </Text>
                           </View>
-                          <ChevronRight color="#94a3b8" size={16} />
+                          <ChevronRight color={mobileColors.mutedForeground} size={16} />
                         </Pressable>
                       ))}
 
@@ -1970,8 +2221,9 @@ export default function App() {
                         onChangeText={updateServerUrlInput}
                         onSubmitEditing={() => void handleCheckServer()}
                         placeholder="192.168.1.100:3000"
-                        placeholderTextColor="#738094"
+                        placeholderTextColor={mobileColors.mutedForeground}
                         returnKeyType="go"
+                        testID="server-url-input"
                         value={serverUrlInput}
                       />
                     </View>
@@ -1982,6 +2234,7 @@ export default function App() {
                           disabled={state.serverLoading || !serverUrlInput.trim()}
                           label={state.serverLoading ? "Connecting..." : "Connect"}
                           onPress={() => void handleCheckServer()}
+                          testID="connect-button"
                         />
                       </View>
                       <Pressable
@@ -1990,14 +2243,18 @@ export default function App() {
                         className="h-12 w-12 items-center justify-center rounded-xl border border-border bg-card active:opacity-70"
                         onPress={() => void handleOpenQrScanner()}
                       >
-                        <Camera color="#94a3b8" size={20} />
+                        <Camera color={mobileColors.mutedForeground} size={20} />
                       </Pressable>
                     </View>
                   </View>
 
                   {state.serverError ? (
-                    <View className="rounded-xl border border-red-700 bg-red-950 p-4">
-                      <Text className="text-sm font-medium leading-6 text-red-300">{state.serverError}</Text>
+                    <View
+                      accessibilityLiveRegion="assertive"
+                      accessibilityRole="alert"
+                      className="rounded-xl border border-danger/50 bg-danger/10 p-4"
+                    >
+                      <Text className="text-sm font-medium leading-6 text-danger">{state.serverError}</Text>
                     </View>
                   ) : null}
 
@@ -2018,7 +2275,7 @@ export default function App() {
               <View className="gap-8 px-6 py-10">
                 <View className="items-center gap-4">
                   <View className="flex-row items-center gap-2 rounded-full border border-success/30 bg-success/10 px-4 py-2">
-                    <Circle color="#10b981" fill="#10b981" size={8} />
+                    <Circle color={mobileColors.success} fill={mobileColors.success} size={8} />
                     <Text className="text-xs font-semibold text-success">
                       {state.status?.name ?? "Server connected"}
                     </Text>
@@ -2044,7 +2301,7 @@ export default function App() {
                       onChangeText={setUsername}
                       onSubmitEditing={() => pinInputRef.current?.focus()}
                       placeholder="audio1"
-                      placeholderTextColor="#738094"
+                      placeholderTextColor={mobileColors.mutedForeground}
                       returnKeyType="next"
                       value={username}
                     />
@@ -2063,7 +2320,7 @@ export default function App() {
                       onChangeText={setPin}
                       onSubmitEditing={() => void handleLogin()}
                       placeholder="PIN"
-                      placeholderTextColor="#738094"
+                      placeholderTextColor={mobileColors.mutedForeground}
                       returnKeyType="go"
                       secureTextEntry
                       value={pin}
@@ -2074,27 +2331,36 @@ export default function App() {
                     disabled={state.loginPending || !username.trim()}
                     label={state.loginPending ? "Joining..." : "Join intercom"}
                     onPress={() => void handleLogin()}
+                    testID="login-button"
                   />
                 </View>
 
                 {state.loginPending ? (
                   <View className="flex-row items-center gap-3 rounded-xl border border-border bg-background/60 p-4">
-                    <ActivityIndicator color="#5eead4" />
+                    <ActivityIndicator color={mobileColors.primary} />
                     <Text className="flex-1 text-sm leading-6 text-muted-foreground">
-                      Authenticating and opening the realtime session\u2026
+                      Authenticating and opening the realtime session…
                     </Text>
                   </View>
                 ) : null}
 
                 {state.loginError ? (
-                  <View className="rounded-xl border border-red-700 bg-red-950 p-4">
-                    <Text className="text-sm font-medium leading-6 text-red-300">{state.loginError}</Text>
+                  <View
+                      accessibilityLiveRegion="assertive"
+                      accessibilityRole="alert"
+                      className="rounded-xl border border-danger/50 bg-danger/10 p-4"
+                    >
+                    <Text className="text-sm font-medium leading-6 text-danger">{state.loginError}</Text>
                   </View>
                 ) : null}
 
-                <Pressable className="items-center py-2" onPress={handleDisconnect}>
+                <Pressable
+                  accessibilityRole="button"
+                  className="min-h-control items-center justify-center"
+                  onPress={handleDisconnect}
+                >
                   <View className="flex-row items-center gap-1.5">
-                    <ArrowLeft color="#94a3b8" size={14} />
+                    <ArrowLeft color={mobileColors.mutedForeground} size={14} />
                     <Text className="text-sm font-medium text-muted-foreground">Change server</Text>
                   </View>
                 </Pressable>
@@ -2111,7 +2377,7 @@ export default function App() {
                         {state.session!.user.username}
                       </Text>
                       <View className="rounded-full border border-border bg-secondary/70 px-2 py-0.5">
-                        <Text className="text-[10px] font-semibold uppercase tracking-control text-muted-foreground">
+                        <Text className="text-micro font-semibold uppercase tracking-control text-muted-foreground">
                           {state.session!.user.role === "admin"
                             ? "Admin"
                             : state.session!.user.role === "operator"
@@ -2129,17 +2395,17 @@ export default function App() {
                           <Circle
                             color={
                               connectionQuality.grade === "good" || connectionQuality.grade === "excellent"
-                                ? "#4ade80"
+                                ? mobileColors.success
                                 : connectionQuality.grade === "fair"
-                                  ? "#fbbf24"
-                                  : "#f87171"
+                                  ? mobileColors.warning
+                                  : mobileColors.danger
                             }
                             fill={
                               connectionQuality.grade === "good" || connectionQuality.grade === "excellent"
-                                ? "#4ade80"
+                                ? mobileColors.success
                                 : connectionQuality.grade === "fair"
-                                  ? "#fbbf24"
-                                  : "#f87171"
+                                  ? mobileColors.warning
+                                  : mobileColors.danger
                             }
                             size={7}
                           />
@@ -2153,25 +2419,12 @@ export default function App() {
 
                   {/* Inline arm / mic level */}
                   {audioReady ? (
-                    <View className="items-end gap-1">
-                      <View className="flex-row items-center gap-1">
-                        <Mic color="#5eead4" size={10} />
-                        <Text className="text-[10px] font-semibold text-primary">
-                          {inputLevel}%
-                        </Text>
-                      </View>
-                      <View className="h-1.5 w-16 overflow-hidden rounded-full bg-secondary/80">
-                        <View
-                          className="h-full rounded-full bg-primary"
-                          style={{ width: `${Math.max(2, inputLevel)}%` }}
-                        />
-                      </View>
-                    </View>
+                    <MicLevelBadge />
                   ) : (
                     <Pressable
                       accessibilityLabel="Arm audio"
                       accessibilityRole="button"
-                      className={`rounded-lg px-3 py-1.5 ${
+                      className={`min-h-control justify-center rounded-lg px-4 ${
                         audioBusy ||
                         !canArmMobileAudio({ hasSession: !!state.session, realtimeState: state.realtimeState })
                           ? "bg-secondary/50 opacity-50"
@@ -2179,6 +2432,7 @@ export default function App() {
                       }`}
                       disabled={audioBusy || !canArmMobileAudio({ hasSession: !!state.session, realtimeState: state.realtimeState })}
                       onPress={() => void handleArmAudio()}
+                      testID="arm-audio-button"
                     >
                       <Text className="text-xs font-semibold text-primary-foreground">
                         {audioBusy ? "Arming…" : "Arm Audio"}
@@ -2187,7 +2441,7 @@ export default function App() {
                   )}
 
                   <View className={`rounded-full px-3 py-1 ${connectionBadge.toneClassName}`}>
-                    <Text className="text-[10px] font-semibold uppercase tracking-control">
+                    <Text className="text-micro font-semibold uppercase tracking-control">
                       {connectionBadge.label}
                     </Text>
                   </View>
@@ -2199,18 +2453,18 @@ export default function App() {
                 <View className="border-b border-border bg-card/60 px-5 py-2">
                   <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                     <View className="flex-row items-center gap-2">
-                      <Text className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
+                      <Text className="text-micro font-semibold uppercase tracking-widest text-muted-foreground">
                         TALLY
                       </Text>
                       {tallySources
                         .filter((s) => s.state === "program")
                         .map((s) => (
                           <View
-                            className="flex-row items-center gap-1 rounded-md bg-destructive px-2 py-0.5"
+                            className="flex-row items-center gap-1 rounded-md bg-danger px-2 py-0.5"
                             key={s.sourceId}
                           >
-                            <Circle color="#fff" fill="#fff" size={6} />
-                            <Text className="text-[10px] font-bold text-destructive-foreground">
+                            <Circle color={mobileColors.white} fill={mobileColors.white} size={6} />
+                            <Text className="text-micro font-bold text-danger-foreground">
                               PGM: {s.sourceName}
                             </Text>
                           </View>
@@ -2222,8 +2476,8 @@ export default function App() {
                             className="flex-row items-center gap-1 rounded-md bg-success px-2 py-0.5"
                             key={s.sourceId}
                           >
-                            <Circle color="#fff" fill="#fff" size={6} />
-                            <Text className="text-[10px] font-bold text-success-foreground">
+                            <Circle color={mobileColors.white} fill={mobileColors.white} size={6} />
+                            <Text className="text-micro font-bold text-success-foreground">
                               PVW: {s.sourceName}
                             </Text>
                           </View>
@@ -2231,6 +2485,15 @@ export default function App() {
                     </View>
                   </ScrollView>
                 </View>
+              ) : null}
+
+              {Platform.OS === "android" ? (
+                <MobileTabBar
+                  activeTab={activeTab}
+                  onChange={setActiveTab}
+                  placement="top"
+                  showAudioWarning={!audioReady}
+                />
               ) : null}
 
               {/* ── Tab content ── */}
@@ -2241,27 +2504,39 @@ export default function App() {
 
                     {/* Error banners */}
                     {state.realtimeError ? (
-                      <View className="rounded-xl border border-amber-700 bg-amber-950 p-4">
-                        <Text className="text-sm font-medium leading-6 text-amber-300">{state.realtimeError}</Text>
+                      <View
+                        accessibilityLiveRegion="assertive"
+                        accessibilityRole="alert"
+                        className="rounded-xl border border-warning/40 bg-warning/10 p-4"
+                      >
+                        <Text className="text-sm font-medium leading-6 text-warning">{state.realtimeError}</Text>
                       </View>
                     ) : null}
                     {audioError ? (
-                      <View className="rounded-xl border border-amber-700 bg-amber-950 p-4">
-                        <Text className="text-sm font-medium leading-6 text-amber-300">{audioError}</Text>
+                      <View
+                        accessibilityLiveRegion="assertive"
+                        accessibilityRole="alert"
+                        className="rounded-xl border border-warning/40 bg-warning/10 p-4"
+                      >
+                        <Text className="text-sm font-medium leading-6 text-warning">{audioError}</Text>
                       </View>
                     ) : null}
                     {runtimeNotice ? (
-                      <View className="rounded-xl border border-amber-700 bg-amber-950 p-4">
-                        <Text className="text-sm font-medium leading-6 text-amber-300">{runtimeNotice}</Text>
+                      <View
+                        accessibilityLiveRegion="assertive"
+                        accessibilityRole="alert"
+                        className="rounded-xl border border-warning/40 bg-warning/10 p-4"
+                      >
+                        <Text className="text-sm font-medium leading-6 text-warning">{runtimeNotice}</Text>
                       </View>
                     ) : null}
 
                     {/* All-Page active banner */}
                     {allPageActive ? (
-                      <View className="rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3">
+                      <View className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3">
                         <View className="flex-row items-center gap-2">
-                          <Megaphone color="#fbbf24" size={16} />
-                          <Text className="text-sm font-medium text-amber-400">All-Page by {allPageActive.username}</Text>
+                          <Megaphone color={mobileColors.warning} size={16} />
+                          <Text className="text-sm font-medium text-warning">All-Page by {allPageActive.username}</Text>
                         </View>
                       </View>
                     ) : null}
@@ -2270,22 +2545,22 @@ export default function App() {
                     {incomingSignals.map((signal) => {
                       const colorClass =
                         signal.signalType === "call"
-                          ? "border-red-500/50 bg-red-500/10"
+                          ? "border-danger/50 bg-danger/10"
                           : signal.signalType === "go"
-                            ? "border-green-500/50 bg-green-500/10"
-                            : "border-amber-500/50 bg-amber-500/10";
+                            ? "border-success/50 bg-success/10"
+                            : "border-warning/50 bg-warning/10";
                       const textColor =
                         signal.signalType === "call"
-                          ? "text-red-400"
+                          ? "text-danger"
                           : signal.signalType === "go"
-                            ? "text-green-400"
-                            : "text-amber-400";
+                            ? "text-success"
+                            : "text-warning";
                       const signalIcon =
                         signal.signalType === "call"
-                          ? <Phone color="#f87171" size={14} />
+                          ? <Phone color={mobileColors.danger} size={14} />
                           : signal.signalType === "go"
-                            ? <Check color="#4ade80" size={14} />
-                            : <Timer color="#fbbf24" size={14} />;
+                            ? <Check color={mobileColors.success} size={14} />
+                            : <Timer color={mobileColors.warning} size={14} />;
                       return (
                         <View
                           className={`flex-row items-center gap-3 rounded-xl border px-4 py-3 ${colorClass}`}
@@ -2297,7 +2572,7 @@ export default function App() {
                           </Text>
                           <Pressable
                             accessibilityRole="button"
-                            className="rounded-lg border border-border bg-secondary px-3 py-1.5"
+                            className="min-h-control justify-center rounded-lg border border-border bg-secondary px-3"
                             onPress={() => realtimeClientRef.current?.acknowledgeSignal(signal.signalId)}
                           >
                             <Text className="text-xs font-semibold text-foreground">Ack</Text>
@@ -2308,26 +2583,26 @@ export default function App() {
 
                     {/* Incoming call banner */}
                     {incomingCall ? (
-                      <View className="flex-row items-center gap-3 rounded-xl border border-blue-500/50 bg-blue-500/10 px-4 py-3">
+                      <View className="flex-row items-center gap-3 rounded-xl border border-primary/50 bg-primary/10 px-4 py-3">
                         <View className="flex-1 flex-row items-center gap-2">
-                          <Phone color="#60a5fa" size={14} />
-                          <Text className="text-sm font-medium text-blue-400">
+                          <Phone color={mobileColors.primary} size={14} />
+                          <Text className="text-sm font-medium text-primary">
                             Incoming call from {incomingCall.fromUsername}
                           </Text>
                         </View>
                         <Pressable
                           accessibilityRole="button"
-                          className="rounded-lg border border-success/40 bg-success/15 px-3 py-1.5"
+                          className="min-h-control justify-center rounded-lg border border-success/40 bg-success/15 px-3"
                           onPress={acceptIncomingCallHandler}
                         >
                           <Text className="text-xs font-semibold text-success">Accept</Text>
                         </Pressable>
                         <Pressable
                           accessibilityRole="button"
-                          className="rounded-lg border border-destructive/40 bg-destructive/15 px-3 py-1.5"
+                          className="min-h-control justify-center rounded-lg border border-danger/40 bg-danger/15 px-3"
                           onPress={rejectIncomingCallHandler}
                         >
-                          <Text className="text-xs font-semibold text-destructive">Reject</Text>
+                          <Text className="text-xs font-semibold text-danger">Reject</Text>
                         </Pressable>
                       </View>
                     ) : null}
@@ -2337,17 +2612,17 @@ export default function App() {
                       <View
                         className={`flex-row items-center gap-3 rounded-xl border px-4 py-3 ${
                           directCall.state === "active"
-                            ? "border-green-500/50 bg-green-500/10"
-                            : "border-blue-500/50 bg-blue-500/10"
+                            ? "border-success/50 bg-success/10"
+                            : "border-primary/50 bg-primary/10"
                         }`}
                       >
                         <View className="flex-1 flex-row items-center gap-2">
                           {directCall.state === "active"
-                            ? <Link color="#4ade80" size={14} />
-                            : <Phone color="#60a5fa" size={14} />}
+                            ? <Link color={mobileColors.success} size={14} />
+                            : <Phone color={mobileColors.primary} size={14} />}
                           <Text
                             className={`text-sm font-medium ${
-                              directCall.state === "active" ? "text-green-400" : "text-blue-400"
+                              directCall.state === "active" ? "text-success" : "text-primary"
                             }`}
                           >
                             {directCall.state === "active"
@@ -2357,20 +2632,20 @@ export default function App() {
                         </View>
                         <Pressable
                           accessibilityRole="button"
-                          className="rounded-lg border border-destructive/40 bg-destructive/15 px-3 py-1.5"
+                          className="min-h-control justify-center rounded-lg border border-danger/40 bg-danger/15 px-3"
                           onPress={endCurrentDirectCall}
                         >
-                          <Text className="text-xs font-semibold text-destructive">End Call</Text>
+                          <Text className="text-xs font-semibold text-danger">End Call</Text>
                         </Pressable>
                       </View>
                     ) : null}
 
                     {/* IFB receive status */}
                     {ifbState ? (
-                      <View className="rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3">
+                      <View className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3">
                         <View className="flex-row items-center gap-2">
-                          <Headphones color="#fbbf24" size={16} />
-                          <Text className="flex-1 text-sm font-medium text-amber-400">
+                          <Headphones color={mobileColors.warning} size={16} />
+                          <Text className="flex-1 text-sm font-medium text-warning">
                             {ifbState.fromUsername} is speaking to you — program audio ducked
                           </Text>
                         </View>
@@ -2382,7 +2657,10 @@ export default function App() {
                       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                         <View className="flex-row gap-2 pb-1">
                           <Pressable
-                            className={`rounded-lg px-3 py-1.5 ${!activeGroupId ? "bg-primary" : "bg-secondary/50"}`}
+                            accessibilityLabel="All groups"
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: !activeGroupId }}
+                            className={`min-h-control justify-center rounded-lg px-3 ${!activeGroupId ? "bg-primary" : "bg-secondary/50"}`}
                             onPress={() => setActiveGroupId(undefined)}
                           >
                             <Text className={`text-sm font-medium ${!activeGroupId ? "text-primary-foreground" : "text-foreground"}`}>
@@ -2391,7 +2669,10 @@ export default function App() {
                           </Pressable>
                           {groups.map((group) => (
                             <Pressable
-                              className={`rounded-lg px-3 py-1.5 ${activeGroupId === group.id ? "bg-primary" : "bg-secondary/50"}`}
+                              accessibilityLabel={`${group.name} group`}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: activeGroupId === group.id }}
+                              className={`min-h-control justify-center rounded-lg px-3 ${activeGroupId === group.id ? "bg-primary" : "bg-secondary/50"}`}
                               key={group.id}
                               onPress={() => setActiveGroupId(group.id)}
                             >
@@ -2458,6 +2739,7 @@ export default function App() {
                                 })
                               }
                               role={state.session?.user.role}
+                              screenReaderEnabled={screenReaderEnabled}
                               talkReady={audioReady}
                               talkMode={talkMode}
                               unreadCount={unreadCounts[channel.id] ?? 0}
@@ -2472,7 +2754,7 @@ export default function App() {
                     {confidenceChannels.length > 0 ? (
                       <SectionCard>
                         <View className="flex-row items-center gap-1.5">
-                          <Headphones color="#94a3b8" size={12} />
+                          <Headphones color={mobileColors.mutedForeground} size={12} />
                           <Text className="text-xs font-medium uppercase tracking-widest text-muted-foreground">
                             Confidence Feeds
                           </Text>
@@ -2494,6 +2776,7 @@ export default function App() {
                               <View className="flex-row items-center gap-2">
                                 <Text className="text-xs text-muted-foreground">Vol</Text>
                                 <Slider
+                                  accessibilityLabel={`${channel.name} volume`}
                                   minimumValue={0}
                                   maximumValue={100}
                                   step={1}
@@ -2506,8 +2789,8 @@ export default function App() {
                                     })
                                   }
                                   style={{ flex: 1 }}
-                                  minimumTrackTintColor="#6366f1"
-                                  maximumTrackTintColor="#374151"
+                                  minimumTrackTintColor={mobileColors.primary}
+                                  maximumTrackTintColor={mobileColors.track}
                                 />
                                 <Text className="w-8 text-right text-xs text-muted-foreground">{vol}%</Text>
                               </View>
@@ -2526,7 +2809,7 @@ export default function App() {
                             key={talker.consumerId}
                           >
                             <View className="flex-row items-center gap-1">
-                              <Mic color="#5eead4" size={10} />
+                              <Mic color={mobileColors.primary} size={10} />
                               <Text className="text-xs font-medium text-primary">
                                 {talker.producerUsername}
                               </Text>
@@ -2549,12 +2832,12 @@ export default function App() {
                             .map((user) => (
                               <Pressable
                                 accessibilityRole="button"
-                                className="rounded-lg border border-border bg-secondary px-3 py-2"
+                                className="min-h-control justify-center rounded-lg border border-border bg-secondary px-3"
                                 key={user.id}
                                 onPress={() => requestDirectCallHandler(user.id)}
                               >
                                 <View className="flex-row items-center gap-2">
-                                  <Phone color="#f8fafc" size={14} />
+                                  <Phone color={mobileColors.foreground} size={14} />
                                   <Text className="text-sm font-medium text-foreground">{user.username}</Text>
                                 </View>
                               </Pressable>
@@ -2576,22 +2859,22 @@ export default function App() {
                             .map((user) => (
                               <Pressable
                                 accessibilityRole="button"
-                                className="rounded-lg border border-border bg-secondary px-3 py-2"
+                                className="min-h-control justify-center rounded-lg border border-border bg-secondary px-3"
                                 key={user.id}
                                 onPress={() => handleStartIFB(user.id)}
                               >
                                 <View className="flex-row items-center gap-2">
-                                  <Headphones color="#f8fafc" size={14} />
+                                  <Headphones color={mobileColors.foreground} size={14} />
                                   <Text className="text-sm font-medium text-foreground">IFB → {user.username}</Text>
                                 </View>
                               </Pressable>
                             ))}
                           <Pressable
                             accessibilityRole="button"
-                            className="rounded-lg border border-red-500 bg-red-500/20 px-3 py-2"
+                            className="min-h-control justify-center rounded-lg border border-danger/50 bg-danger/15 px-3"
                             onPress={handleStopIFB}
                           >
-                            <Text className="text-sm font-semibold text-red-400">Stop IFB</Text>
+                            <Text className="text-sm font-semibold text-danger">Stop IFB</Text>
                           </Pressable>
                         </View>
                       </SectionCard>
@@ -2635,15 +2918,15 @@ export default function App() {
                         <View className="flex-row gap-2">
                           {(
                             [
-                              { id: "earpiece", icon: <Phone color="#5eead4" size={14} />, iconMuted: <Phone color="#94a3b8" size={14} />, label: "Earpiece", description: "Private, held to ear" },
-                              { id: "speaker", icon: <Volume2 color="#5eead4" size={14} />, iconMuted: <Volume2 color="#94a3b8" size={14} />, label: "Speaker", description: "Hands-free" },
+                              { id: "earpiece", icon: <Phone color={mobileColors.primary} size={14} />, iconMuted: <Phone color={mobileColors.mutedForeground} size={14} />, label: "Earpiece", description: "Private, held to ear" },
+                              { id: "speaker", icon: <Volume2 color={mobileColors.primary} size={14} />, iconMuted: <Volume2 color={mobileColors.mutedForeground} size={14} />, label: "Speaker", description: "Hands-free" },
                             ] as { id: AudioOutputDevice; icon: ReactNode; iconMuted: ReactNode; label: string; description: string }[]
                           ).map(({ id, icon, iconMuted, label, description }) => (
                             <Pressable
                               accessibilityLabel={label}
                               accessibilityRole="radio"
                               accessibilityState={{ checked: audioOutput === id }}
-                              className={`flex-1 rounded-lg border px-3 py-2.5 ${
+                              className={`min-h-touch flex-1 justify-center rounded-lg border px-3 py-2.5 ${
                                 audioOutput === id
                                   ? "border-primary bg-primary/15"
                                   : "border-border bg-card"
@@ -2669,20 +2952,7 @@ export default function App() {
                         </View>
                       </View>
 
-                      <View className="gap-2">
-                        <View className="flex-row items-center justify-between">
-                          <Text className="text-xs font-semibold uppercase tracking-control text-muted-foreground">
-                            Mic level
-                          </Text>
-                          <Text className="text-xs font-semibold text-foreground">{inputLevel}%</Text>
-                        </View>
-                        <View className="h-3 overflow-hidden rounded-full bg-secondary/80">
-                          <View
-                            className="h-full rounded-full bg-primary"
-                            style={{ width: `${audioReady ? Math.max(4, inputLevel) : 0}%` }}
-                          />
-                        </View>
-                      </View>
+                      <MicLevelMeter audioReady={audioReady} />
                       <View className="gap-2">
                         <View className="flex-row items-center justify-between">
                           <Text className="text-xs font-semibold uppercase tracking-control text-muted-foreground">
@@ -2691,13 +2961,14 @@ export default function App() {
                           <Text className="text-xs font-semibold text-foreground">{masterVolume}%</Text>
                         </View>
                         <Slider
-                          maximumTrackTintColor="#334155"
+                          accessibilityLabel="Master volume"
+                          maximumTrackTintColor={mobileColors.track}
                           maximumValue={100}
-                          minimumTrackTintColor="#5eead4"
+                          minimumTrackTintColor={mobileColors.primary}
                           minimumValue={0}
                           onValueChange={setMasterVolume}
                           step={5}
-                          thumbTintColor="#5eead4"
+                          thumbTintColor={mobileColors.primary}
                           value={masterVolume}
                         />
                       </View>
@@ -2705,13 +2976,21 @@ export default function App() {
                         <DetailRow label="Foreground service" value={audioReady && !!state.session ? "Active" : "Inactive"} />
                       ) : null}
                       {audioError ? (
-                        <View className="rounded-xl border border-amber-700 bg-amber-950 p-4">
-                          <Text className="text-sm font-medium leading-6 text-amber-300">{audioError}</Text>
+                        <View
+                        accessibilityLiveRegion="assertive"
+                        accessibilityRole="alert"
+                        className="rounded-xl border border-warning/40 bg-warning/10 p-4"
+                      >
+                          <Text className="text-sm font-medium leading-6 text-warning">{audioError}</Text>
                         </View>
                       ) : null}
                       {runtimeNotice ? (
-                        <View className="rounded-xl border border-amber-700 bg-amber-950 p-4">
-                          <Text className="text-sm font-medium leading-6 text-amber-300">{runtimeNotice}</Text>
+                        <View
+                        accessibilityLiveRegion="assertive"
+                        accessibilityRole="alert"
+                        className="rounded-xl border border-warning/40 bg-warning/10 p-4"
+                      >
+                          <Text className="text-sm font-medium leading-6 text-warning">{runtimeNotice}</Text>
                         </View>
                       ) : null}
                       {remoteTalkers.length > 0 ? (
@@ -2745,30 +3024,25 @@ export default function App() {
                       {preflightStep === "recording" ? (
                         <View className="rounded-xl border border-primary/30 bg-primary/10 p-3">
                           <View className="flex-row items-center gap-2">
-                            <Mic color="#5eead4" size={14} />
+                            <Mic color={mobileColors.primary} size={14} />
                             <Text className="text-sm text-primary">Recording — speak into your mic...</Text>
                           </View>
-                          <View className="mt-2 h-3 overflow-hidden rounded-full bg-secondary/80">
-                            <View
-                              className="h-full rounded-full bg-primary"
-                              style={{ width: `${Math.max(4, inputLevel)}%` }}
-                            />
-                          </View>
+                          <MicLevelBar />
                         </View>
                       ) : null}
                       {preflightStep === "done" && preflightPassed === true ? (
                         <View className="rounded-xl border border-success/30 bg-success/10 p-3">
                           <View className="flex-row items-center gap-2">
-                            <Check color="#10b981" size={14} />
+                            <Check color={mobileColors.success} size={14} />
                             <Text className="text-sm text-success">Mic test passed</Text>
                           </View>
                         </View>
                       ) : null}
                       {preflightStep === "done" && preflightPassed === false ? (
-                        <View className="rounded-xl border border-red-700 bg-red-950 p-3">
+                        <View className="rounded-xl border border-danger/50 bg-danger/10 p-3">
                           <View className="flex-row items-center gap-2">
-                            <X color="#fca5a5" size={14} />
-                            <Text className="text-sm font-medium text-red-300">Mic test failed — no audio detected</Text>
+                            <X color={mobileColors.danger} size={14} />
+                            <Text className="text-sm font-medium text-danger">Mic test failed — no audio detected</Text>
                           </View>
                         </View>
                       ) : null}
@@ -2791,8 +3065,9 @@ export default function App() {
                           </Text>
                         </View>
                         <Switch
-                          trackColor={{ false: "#334155", true: "#5eead4" }}
-                          thumbColor="#ffffff"
+                          accessibilityLabel="Latched talk"
+                          trackColor={{ false: mobileColors.track, true: mobileColors.primary }}
+                          thumbColor={mobileColors.white}
                           value={talkMode === "latched"}
                           onValueChange={(on) => {
                             const next: MobileTalkMode = on ? "latched" : "momentary";
@@ -2804,8 +3079,9 @@ export default function App() {
                       <View className="flex-row items-center justify-between">
                         <Text className="text-sm text-foreground">VOX (auto-talk)</Text>
                         <Switch
-                          trackColor={{ false: "#334155", true: "#5eead4" }}
-                          thumbColor="#ffffff"
+                          accessibilityLabel="VOX auto-talk"
+                          trackColor={{ false: mobileColors.track, true: mobileColors.primary }}
+                          thumbColor={mobileColors.white}
                           value={voxEnabled}
                           onValueChange={setVoxEnabled}
                         />
@@ -2819,13 +3095,14 @@ export default function App() {
                             <Text className="text-xs font-semibold text-foreground">{voxThreshold}%</Text>
                           </View>
                           <Slider
-                            maximumTrackTintColor="#334155"
+                            accessibilityLabel="VOX threshold"
+                            maximumTrackTintColor={mobileColors.track}
                             maximumValue={50}
-                            minimumTrackTintColor="#5eead4"
+                            minimumTrackTintColor={mobileColors.primary}
                             minimumValue={5}
                             onValueChange={(value) => setVoxThreshold(Math.round(value))}
                             step={1}
-                            thumbTintColor="#5eead4"
+                            thumbTintColor={mobileColors.primary}
                             value={voxThreshold}
                           />
                           <Text className="text-sm leading-6 text-muted-foreground">
@@ -2844,8 +3121,9 @@ export default function App() {
                         <View className="flex-row items-center justify-between">
                           <Text className="text-sm text-foreground">Noise suppression</Text>
                           <Switch
-                            trackColor={{ false: "#334155", true: "#5eead4" }}
-                            thumbColor="#ffffff"
+                            accessibilityLabel="Noise suppression"
+                            trackColor={{ false: mobileColors.track, true: mobileColors.primary }}
+                            thumbColor={mobileColors.white}
                             value={audioProcessing.noiseSuppression}
                             onValueChange={(value) => setAudioProcessing((cur) => ({ ...cur, noiseSuppression: value }))}
                           />
@@ -2853,8 +3131,9 @@ export default function App() {
                         <View className="flex-row items-center justify-between">
                           <Text className="text-sm text-foreground">Auto gain control</Text>
                           <Switch
-                            trackColor={{ false: "#334155", true: "#5eead4" }}
-                            thumbColor="#ffffff"
+                            accessibilityLabel="Auto gain control"
+                            trackColor={{ false: mobileColors.track, true: mobileColors.primary }}
+                            thumbColor={mobileColors.white}
                             value={audioProcessing.autoGainControl}
                             onValueChange={(value) => setAudioProcessing((cur) => ({ ...cur, autoGainControl: value }))}
                           />
@@ -2862,8 +3141,9 @@ export default function App() {
                         <View className="flex-row items-center justify-between">
                           <Text className="text-sm text-foreground">Echo cancellation</Text>
                           <Switch
-                            trackColor={{ false: "#334155", true: "#5eead4" }}
-                            thumbColor="#ffffff"
+                            accessibilityLabel="Echo cancellation"
+                            trackColor={{ false: mobileColors.track, true: mobileColors.primary }}
+                            thumbColor={mobileColors.white}
                             value={audioProcessing.echoCancellation}
                             onValueChange={(value) => setAudioProcessing((cur) => ({ ...cur, echoCancellation: value }))}
                           />
@@ -2871,8 +3151,9 @@ export default function App() {
                         <View className="flex-row items-center justify-between">
                           <Text className="text-sm text-foreground">Auto-ducking</Text>
                           <Switch
-                            trackColor={{ false: "#334155", true: "#5eead4" }}
-                            thumbColor="#ffffff"
+                            accessibilityLabel="Auto-ducking"
+                            trackColor={{ false: mobileColors.track, true: mobileColors.primary }}
+                            thumbColor={mobileColors.white}
                             value={duckingEnabled}
                             onValueChange={setDuckingEnabled}
                           />
@@ -2987,49 +3268,14 @@ export default function App() {
                 </ScrollView>
               )}
 
-              {/* ── Bottom tab bar ── */}
-              <View className="flex-row border-t border-border bg-card/95">
-                <Pressable
-                  accessibilityLabel="Channels"
-                  accessibilityRole="tab"
-                  className="flex-1 items-center gap-0.5 py-2.5"
-                  onPress={() => setActiveTab("channels")}
-                >
-                  <Mic color={activeTab === "channels" ? "#5eead4" : "#94a3b8"} size={22} />
-                  <Text
-                    className={`text-[10px] font-semibold uppercase tracking-control ${
-                      activeTab === "channels" ? "text-primary" : "text-muted-foreground"
-                    }`}
-                  >
-                    Channels
-                  </Text>
-                  {activeTab === "channels" ? (
-                    <View className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-primary" />
-                  ) : null}
-                </Pressable>
-                <Pressable
-                  accessibilityLabel="Settings"
-                  accessibilityRole="tab"
-                  className="flex-1 items-center gap-0.5 py-2.5"
-                  onPress={() => setActiveTab("settings")}
-                >
-                  <Settings color={activeTab === "settings" ? "#5eead4" : "#94a3b8"} size={22} />
-                  <Text
-                    className={`text-[10px] font-semibold uppercase tracking-control ${
-                      activeTab === "settings" ? "text-primary" : "text-muted-foreground"
-                    }`}
-                  >
-                    Settings
-                  </Text>
-                  {activeTab === "settings" ? (
-                    <View className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-primary" />
-                  ) : null}
-                  {/* Dot when audio not armed */}
-                  {!audioReady ? (
-                    <View className="absolute right-6 top-2 h-2 w-2 rounded-full bg-destructive" />
-                  ) : null}
-                </Pressable>
-              </View>
+              {Platform.OS !== "android" ? (
+                <MobileTabBar
+                  activeTab={activeTab}
+                  onChange={setActiveTab}
+                  placement="bottom"
+                  showAudioWarning={!audioReady}
+                />
+              ) : null}
             </View>
           )}
         </KeyboardAvoidingView>
@@ -3041,7 +3287,7 @@ export default function App() {
           transparent={false}
           visible={arrangeChannelsOpen}
         >
-          <View style={{ flex: 1, backgroundColor: "#09090b" }}>
+          <View style={{ flex: 1, backgroundColor: mobileColors.background }}>
             <View
               className="border-b border-border bg-background"
               style={{ paddingTop: insets.top }}
@@ -3053,7 +3299,7 @@ export default function App() {
                   hitSlop={12}
                   onPress={() => setArrangeChannelsOpen(false)}
                 >
-                  <X color="#94a3b8" size={20} />
+                  <X color={mobileColors.mutedForeground} size={20} />
                 </Pressable>
               </View>
             </View>
@@ -3061,21 +3307,32 @@ export default function App() {
               Hold and drag to reorder channels.
             </Text>
             <DraggableFlatList
-              data={channelOrder.length
-                ? channelOrder
-                    .map((id) => visibleChannels.find((ch) => ch.id === id))
-                    .filter((ch): ch is ChannelInfo => Boolean(ch))
-                    .concat(visibleChannels.filter((ch) => !new Set(channelOrder).has(ch.id)))
-                : visibleChannels}
+              data={arrangedChannels}
               keyExtractor={(item) => item.id}
               onDragEnd={({ data }) => setChannelOrder(data.map((ch) => ch.id))}
-              renderItem={({ item, drag, isActive }: RenderItemParams<ChannelInfo>) => (
+              renderItem={({ item, drag, isActive, getIndex }: RenderItemParams<ChannelInfo>) => {
+                const index = getIndex?.() ?? 0;
+                return (
                 <ScaleDecorator>
                   <Pressable
+                    accessibilityActions={[
+                      { name: "decrement", label: "Move earlier" },
+                      { name: "increment", label: "Move later" },
+                    ]}
+                    accessibilityHint="Double tap and hold to drag, or use the move actions."
+                    accessibilityLabel={`${item.name}, channel ${index + 1} of ${arrangedChannels.length}`}
+                    accessibilityRole="button"
+                    onAccessibilityAction={(event) => {
+                      if (event.nativeEvent.actionName === "decrement") {
+                        moveArrangedChannel(item.id, -1);
+                      } else if (event.nativeEvent.actionName === "increment") {
+                        moveArrangedChannel(item.id, 1);
+                      }
+                    }}
                     onLongPress={drag}
-                    className={`flex-row items-center gap-3 mx-4 my-1 rounded-lg border px-3 py-3 ${isActive ? "border-primary bg-primary/10" : "border-border bg-card"}`}
+                    className={`min-h-control flex-row items-center gap-3 mx-4 my-1 rounded-lg border px-3 py-3 ${isActive ? "border-primary bg-primary/10" : "border-border bg-card"}`}
                   >
-                    <GripVertical color="#94a3b8" size={18} />
+                    <GripVertical color={mobileColors.mutedForeground} size={18} />
                     <View
                       className="h-3 w-3 flex-shrink-0 rounded-full"
                       style={{ backgroundColor: item.color }}
@@ -3083,7 +3340,8 @@ export default function App() {
                     <Text className="flex-1 text-sm text-foreground">{item.name}</Text>
                   </Pressable>
                 </ScaleDecorator>
-              )}
+                );
+              }}
               contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
             />
           </View>
@@ -3096,7 +3354,7 @@ export default function App() {
           transparent={false}
           visible={noticesOpen}
         >
-          <View style={{ flex: 1, backgroundColor: "#09090b" }}>
+          <View style={{ flex: 1, backgroundColor: mobileColors.background }}>
             <View
               className="border-b border-border bg-background"
               style={{ paddingTop: insets.top }}
@@ -3108,17 +3366,18 @@ export default function App() {
                   hitSlop={12}
                   onPress={() => setNoticesOpen(false)}
                 >
-                  <X color="#94a3b8" size={20} />
+                  <X color={mobileColors.mutedForeground} size={20} />
                 </Pressable>
               </View>
               <View className="px-4 pb-3">
                 <TextInput
+                  accessibilityLabel="Search packages"
                   autoCapitalize="none"
                   autoCorrect={false}
                   className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-sm text-foreground"
                   onChangeText={setNoticesSearch}
                   placeholder="Search packages…"
-                  placeholderTextColor="#64748b"
+                  placeholderTextColor={mobileColors.mutedForeground}
                   value={noticesSearch}
                 />
               </View>
@@ -3136,7 +3395,7 @@ export default function App() {
                     {item.name}
                   </Text>
                   <View className="rounded border border-border/60 bg-muted/40 px-2 py-0.5">
-                    <Text className="font-mono text-[10px] text-muted-foreground">{item.license}</Text>
+                    <Text className="font-mono text-micro text-muted-foreground">{item.license}</Text>
                   </View>
                 </View>
               )}
@@ -3154,7 +3413,7 @@ export default function App() {
               keyboard offset calculation is based on the full screen height. */}
           <KeyboardAvoidingView
             behavior={Platform.OS === "ios" ? "padding" : "height"}
-            style={{ flex: 1, backgroundColor: "#09090b" }}
+            style={{ flex: 1, backgroundColor: mobileColors.background }}
           >
             {/* Header — padded by the top safe area so it clears the Dynamic
                 Island on iPhone or the status bar on Android. */}
@@ -3171,13 +3430,13 @@ export default function App() {
                   hitSlop={8}
                   onPress={() => setChatOpen(null)}
                 >
-                  <ChevronLeft color="#5eead4" size={24} />
+                  <ChevronLeft color={mobileColors.primary} size={24} />
                   <Text className="text-sm font-semibold text-primary">Back</Text>
                 </Pressable>
 
                 {/* Channel name centered in remaining space */}
                 <View className="flex-1 flex-row items-center justify-center gap-1.5 pr-14">
-                  <MessageCircle color="#94a3b8" size={18} />
+                  <MessageCircle color={mobileColors.mutedForeground} size={18} />
                   <Text className="text-base font-semibold text-foreground" numberOfLines={1}>
                     {activeChannels.find((c) => c.id === chatOpen)?.name ?? chatOpen ?? "Chat"}
                   </Text>
@@ -3213,14 +3472,14 @@ export default function App() {
                         {!isOwn && (
                           <View className="mb-0.5 flex-row items-baseline gap-1.5">
                             <Text className="text-xs font-semibold text-foreground">{item.username}</Text>
-                            <Text className="text-[10px] text-muted-foreground">{formatRelativeTime(item.timestamp)}</Text>
+                            <Text className="text-micro text-muted-foreground">{formatRelativeTime(item.timestamp)}</Text>
                           </View>
                         )}
                         <View className={`rounded-2xl px-3 py-2 ${isOwn ? "rounded-tr-sm bg-primary" : "rounded-tl-sm bg-secondary"}`}>
                           <Text className={`text-sm ${isOwn ? "text-primary-foreground" : "text-foreground"}`}>{item.text}</Text>
                         </View>
                         {isOwn && (
-                          <Text className="mt-0.5 text-right text-[10px] text-muted-foreground">{formatRelativeTime(item.timestamp)}</Text>
+                          <Text className="mt-0.5 text-right text-micro text-muted-foreground">{formatRelativeTime(item.timestamp)}</Text>
                         )}
                       </View>
                     )}
@@ -3237,18 +3496,19 @@ export default function App() {
             >
               <View className="flex-row items-center gap-2 px-4 py-3">
                 <TextInput
+                  accessibilityLabel="Message"
                   className="flex-1 rounded-full border border-border bg-secondary px-4 py-2.5 text-sm text-foreground"
                   maxLength={500}
                   onChangeText={setChatInput}
                   onSubmitEditing={() => chatOpen && sendChatMessage(chatOpen)}
                   placeholder="Type a message…"
-                  placeholderTextColor="#6b7280"
+                  placeholderTextColor={mobileColors.mutedForeground}
                   returnKeyType="send"
                   value={chatInput}
                 />
                 <Pressable
                   accessibilityRole="button"
-                  className={`rounded-full bg-primary px-5 py-2.5 ${!chatInput.trim() ? "opacity-50" : ""}`}
+                  className={`min-h-control justify-center rounded-full bg-primary px-5 ${!chatInput.trim() ? "opacity-50" : ""}`}
                   disabled={!chatInput.trim()}
                   onPress={() => chatOpen && sendChatMessage(chatOpen)}
                 >

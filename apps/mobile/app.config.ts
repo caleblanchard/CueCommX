@@ -11,7 +11,9 @@ const config: CueCommXExpoConfig = {
   slug: "cuecommx-mobile",
   version: "0.1.0",
   scheme: "cuecommx",
-  orientation: "portrait",
+  // Phone intercom: rotate freely; the talk grid already supports 2-column
+  // landscape and the settings/chat screens are scroll containers.
+  orientation: "default",
   userInterfaceStyle: "dark",
   newArchEnabled: true,
   icon: "./assets/icon.png",
@@ -22,6 +24,8 @@ const config: CueCommXExpoConfig = {
   },
   ios: {
     bundleIdentifier: "com.cuecommx.mobile",
+    // Phone-only by product scope. iPad users run in iPhone compatibility
+    // mode; enabling native iPad support requires verified size-class layouts.
     supportsTablet: false,
     infoPlist: {
       NSAppTransportSecurity: {
@@ -59,6 +63,7 @@ const config: CueCommXExpoConfig = {
       "android.permission.WAKE_LOCK",
     ],
     edgeToEdgeEnabled: true,
+    softwareKeyboardLayoutMode: "resize",
     predictiveBackGestureEnabled: false,
   },
   plugins: [

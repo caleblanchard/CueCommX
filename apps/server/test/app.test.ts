@@ -9,6 +9,7 @@ import { WebSocket } from "ws";
 
 import { hashPin } from "../src/auth/pin.js";
 import { createApp } from "../src/app.js";
+import type { CueCommXConfig } from "../src/config.js";
 import { DatabaseService } from "../src/db/database.js";
 import type { RealtimeMediaService } from "../src/media/service.js";
 
@@ -159,6 +160,87 @@ describe("createApp", () => {
   afterEach(() => {
     database.close();
     rmSync(workingDirectory, { recursive: true, force: true });
+  });
+
+  const createTestApp = (overrides: Partial<CueCommXConfig> = {}) =>
+    createApp({
+      config: {
+        serverName: "Main Church",
+        host: "0.0.0.0",
+        port: 3000,
+        httpsPort: 3443,
+        rtcMinPort: 40000,
+        rtcMaxPort: 41000,
+        announcedIp: undefined,
+        dataDir: workingDirectory,
+        dbFile: "cuecommx.db",
+        dbPath: join(workingDirectory, "cuecommx.db"),
+        maxUsers: 30,
+        maxChannels: 16,
+        logLevel: "info",
+        ...overrides,
+      },
+      database,
+    });
+
+  it("redirects HTTP requests for the primary host to HTTPS when TLS is configured", async () => {
+    const app = createTestApp({
+      tls: { certPath: "/tmp/server.crt", keyPath: "/tmp/server.key" },
+      primaryHost: "cuecommx.example.test",
+    });
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/status?probe=1",
+      headers: { host: "cuecommx.example.test:3000" },
+    });
+
+    expect(response.statusCode).toBe(308);
+    expect(response.headers.location).toBe(
+      "https://cuecommx.example.test:3443/api/status?probe=1",
+    );
+
+    const mixedCaseResponse = await app.inject({
+      method: "GET",
+      url: "/",
+      headers: { host: "CueCommX.Example.Test.:3000" },
+    });
+
+    expect(mixedCaseResponse.statusCode).toBe(308);
+    expect(mixedCaseResponse.headers.location).toBe("https://cuecommx.example.test:3443/");
+
+    await app.close();
+  });
+
+  it("does not redirect HTTP requests for non-primary hosts when TLS is configured", async () => {
+    const app = createTestApp({
+      tls: { certPath: "/tmp/server.crt", keyPath: "/tmp/server.key" },
+      primaryHost: "cuecommx.example.test",
+    });
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/status",
+      headers: { host: "10.0.0.25:3000" },
+    });
+
+    expect(response.statusCode).toBe(200);
+
+    await app.close();
+  });
+
+  it("does not redirect HTTP requests when TLS is not configured", async () => {
+    const app = createTestApp({ primaryHost: "cuecommx.example.test" });
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/status",
+      headers: { host: "cuecommx.example.test:3000" },
+    });
+
+    expect(response.statusCode).toBe(200);
+
+    await app.close();
   });
 
   it("returns server status for the admin dashboard and clients", async () => {

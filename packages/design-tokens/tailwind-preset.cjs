@@ -17,11 +17,13 @@ module.exports = {
         "muted-foreground": "hsl(215 20% 76%)",
         accent: "hsl(191 95% 68%)",
         "accent-foreground": "hsl(224 47% 10%)",
-        success: "hsl(160 84% 39%)",
+        success: "hsl(160 84% 43%)",
+        "success-foreground": "hsl(224 47% 10%)",
         warning: "hsl(39 92% 55%)",
         danger: "hsl(0 84% 60%)",
+        "danger-foreground": "hsl(224 47% 10%)",
         border: "hsl(217 33% 23%)",
-        input: "hsl(217 33% 23%)",
+        input: "hsl(217 33% 42%)",
         ring: "hsl(191 95% 68%)",
       },
       borderRadius: {
@@ -34,21 +36,16 @@ module.exports = {
         panel: "0 24px 72px rgba(2, 6, 23, 0.55)",
         command: "0 20px 60px rgba(8, 145, 178, 0.18)",
       },
-      fontFamily: {
-        sans: [
-          "Inter",
-          "ui-sans-serif",
-          "system-ui",
-          "-apple-system",
-          "BlinkMacSystemFont",
-          '"Segoe UI"',
-          "sans-serif",
-        ],
+      fontSize: {
+        // Platform floor: iOS 11 pt, Android 11 sp.
+        micro: "11px",
       },
       minHeight: {
+        control: "48px",
         touch: "60px",
       },
       minWidth: {
+        control: "48px",
         touch: "60px",
       },
       spacing: {

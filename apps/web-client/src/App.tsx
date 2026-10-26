@@ -1,8 +1,14 @@
 import { toast, Toaster } from "sonner";
-import { type CSSProperties, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import notices from "./third-party-notices.json" with { type: "json" };
+import {
+  type FormEvent,
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import * as Separator from "@radix-ui/react-separator";
 import { CueCommXRealtimeClient, type RealtimeConnectionState } from "@cuecommx/core";
 import {
   DiscoveryResponseSchema,
@@ -43,10 +49,8 @@ import {
   Timer,
   Volume1,
   Volume2,
-  Wifi,
   X,
   FileText,
-  GripVertical,
   ListOrdered,
   LogOut,
 } from "lucide-react";
@@ -60,7 +64,12 @@ import {
   CardHeader,
   CardTitle,
 } from "./components/ui/card.js";
+import { ChannelLevelMeter } from "./components/ui/channel-level-meter.js";
+import { MicLevelMeter } from "./components/ui/mic-level-meter.js";
+import { SidePanel } from "./components/ui/side-panel.js";
+import { SignalMenu } from "./components/signal-menu.js";
 import { SignalMeter } from "./components/ui/signal-meter.js";
+import { resetLevels, setLocalLevel, setRemoteLevels } from "./media/level-store.js";
 import {
   type BandwidthTierInfo,
   createWebMediaController,
@@ -99,51 +108,10 @@ import {
   WEB_CLIENT_PREFERENCES_KEY,
 } from "./preferences.js";
 
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import {
-  arrayMove,
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
-
-function SortableChannelItem({ channel }: { channel: ChannelInfo }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: channel.id });
-  const style: CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : 1,
-  };
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      className="flex items-center gap-3 rounded-lg border border-border/60 bg-background/35 px-3 py-2"
-    >
-      <button
-        {...attributes}
-        {...listeners}
-        aria-label="Drag to reorder"
-        className="cursor-grab text-muted-foreground hover:text-foreground focus:outline-none active:cursor-grabbing"
-        type="button"
-      >
-        <GripVertical className="h-4 w-4" />
-      </button>
-      <div className="h-2.5 w-2.5 flex-shrink-0 rounded-full" style={{ backgroundColor: channel.color }} />
-      <span className="text-sm text-foreground">{channel.name}</span>
-    </div>
-  );
-}
+const ThirdPartyNoticesPanel = lazy(
+  () => import("./components/third-party-notices-panel.js"),
+);
+const ArrangeChannels = lazy(() => import("./components/arrange-channels.js"));
 
 interface ViewState {
   discovery?: DiscoveryResponse;
@@ -165,10 +133,10 @@ const initialState: ViewState = {
 };
 
 const inputClassName =
-  "h-12 w-full rounded-xl border border-border bg-background/70 px-4 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/30";
+  "h-12 w-full rounded-xl border border-input bg-background/70 px-4 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/30";
 
 const sliderClassName =
-  "h-2 w-full cursor-pointer appearance-none rounded-full bg-secondary/70 accent-[hsl(var(--primary))]";
+  "h-6 w-full cursor-pointer accent-[hsl(var(--primary))] [@media(pointer:coarse)]:h-11";
 
 function getConnectionBadge(
   realtimeState: RealtimeConnectionState,
@@ -213,10 +181,10 @@ const QUALITY_GRADE_CONFIG: Record<
   string,
   { label: string; color: string; dotClass: string }
 > = {
-  excellent: { label: "Excellent", color: "text-green-400", dotClass: "bg-green-400" },
-  good: { label: "Good", color: "text-green-400", dotClass: "bg-green-400" },
-  fair: { label: "Fair", color: "text-yellow-400", dotClass: "bg-yellow-400" },
-  poor: { label: "Poor", color: "text-red-400", dotClass: "bg-red-400" },
+  excellent: { label: "Excellent", color: "text-success", dotClass: "bg-success" },
+  good: { label: "Good", color: "text-success", dotClass: "bg-success" },
+  fair: { label: "Fair", color: "text-warning", dotClass: "bg-warning" },
+  poor: { label: "Poor", color: "text-danger", dotClass: "bg-danger" },
 };
 
 function formatConnectionQuality(quality: ConnectionQuality | undefined): {
@@ -282,7 +250,6 @@ export default function App() {
   const [audioError, setAudioError] = useState<string>();
   const [forceMuteNotice, setForceMuteNotice] = useState<string>();
   const [audioReady, setAudioReady] = useState(false);
-  const [inputLevel, setInputLevel] = useState(0);
   const [inputDevices, setInputDevices] = useState<MediaDeviceOption[]>([]);
   const [selectedInputDeviceId, setSelectedInputDeviceId] = useState(
     persistedPreferences.selectedInputDeviceId,
@@ -312,7 +279,6 @@ export default function App() {
     persistedPreferences.preferredListenChannelIds,
   );
   const [remoteTalkers, setRemoteTalkers] = useState<RemoteTalkerSnapshot[]>([]);
-  const [remoteLevels, setRemoteLevels] = useState<Record<string, number>>({});
   const [connectionQuality, setConnectionQuality] = useState<ConnectionQuality | undefined>(undefined);
   const [bandwidthTier, setBandwidthTier] = useState<BandwidthTierInfo | undefined>(undefined);
   const [preflightState, setPreflightState] = useState<PreflightState>({
@@ -345,7 +311,6 @@ export default function App() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string>();
   const voxDetectorRef = useRef<VoxDetector | null>(null);
-  const [signalMenuChannelId, setSignalMenuChannelId] = useState<string | undefined>();
   const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | undefined>(
     persistedPreferences.activeGroupId,
@@ -371,20 +336,49 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [noticesOpen, setNoticesOpen] = useState(false);
-  const [noticesSearch, setNoticesSearch] = useState("");
   const [channelOrder, setChannelOrder] = useState<string[]>([]);
-  const [arrangeChannelsOpen, setArrangeChannelsOpen] = useState(false);
-  const dndSensors = useSensors(
-    useSensor(PointerSensor),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [chatInput, setChatInput] = useState("");
+  const stateRef = useRef(state);
+  const chatOpenRef = useRef(chatOpen);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [recordingActiveIds, setRecordingActiveIds] = useState<string[]>([]);
   const [tallySources, setTallySources] = useState<TallySourceState[]>([]);
 
   const connectionBadge = getConnectionBadge(state.realtimeState);
+  useEffect(() => {
+    stateRef.current = state;
+    chatOpenRef.current = chatOpen;
+  });
+  const [liveStatusMessage, setLiveStatusMessage] = useState("");
+  const [liveAlertMessage, setLiveAlertMessage] = useState("");
+
+  useEffect(() => {
+    if (!state.session) {
+      setLiveStatusMessage("");
+      return;
+    }
+
+    const parts = [`Intercom ${connectionBadge.label.toLowerCase()}.`];
+    if (allPageActive) {
+      parts.push(`All-Page started by ${allPageActive.username}.`);
+    }
+
+    const talkingNames = (state.operatorState?.talkChannelIds ?? [])
+      .map((channelId) => state.session?.channels.find((channel) => channel.id === channelId)?.name)
+      .filter((name): name is string => Boolean(name));
+    if (talkingNames.length > 0) {
+      parts.push(`Talking on ${talkingNames.join(", ")}.`);
+    }
+
+    setLiveStatusMessage(parts.join(" "));
+  }, [allPageActive, connectionBadge.label, state.operatorState, state.session]);
+
+  useEffect(() => {
+    setLiveAlertMessage(
+      incomingCall ? `Incoming call from ${incomingCall.fromUsername}.` : "",
+    );
+  }, [incomingCall]);
   const assignedPermissions = useMemo(
     () => state.session?.user.channelPermissions ?? [],
     [state.session?.user.channelPermissions],
@@ -643,6 +637,47 @@ export default function App() {
 
         void mediaControllerRef.current?.handleServerMessage(message);
 
+        if (message.type === "chat:message") {
+          const current = stateRef.current;
+          const msg = message.payload;
+          setChatMessages((prev) => {
+            const channelMsgs = prev[msg.channelId] ?? [];
+            if (channelMsgs.some((existing) => existing.id === msg.id)) {
+              return prev;
+            }
+            return { ...prev, [msg.channelId]: [...channelMsgs, msg] };
+          });
+          if (msg.userId !== current.session?.user.id) {
+            playNotificationSound("chatMessage");
+          }
+          if (chatOpenRef.current !== msg.channelId && msg.userId !== current.session?.user.id) {
+            setUnreadCounts((prev) => ({
+              ...prev,
+              [msg.channelId]: (prev[msg.channelId] ?? 0) + 1,
+            }));
+            const channelName =
+              current.session?.channels?.find((c) => c.id === msg.channelId)?.name ?? "Chat";
+            const channelId = msg.channelId;
+            toast(`${channelName}: ${msg.username}`, {
+              description: msg.text.length > 80 ? msg.text.slice(0, 80) + "…" : msg.text,
+              duration: 4000,
+              action: {
+                label: "Open",
+                onClick: () => setChatOpen(channelId),
+              },
+            });
+          }
+          return;
+        }
+
+        if (message.type === "chat:history") {
+          setChatMessages((prev) => ({
+            ...prev,
+            [message.payload.channelId]: message.payload.messages,
+          }));
+          return;
+        }
+
         setState((current) => {
           if (message.type === "session:ready") {
             if (message.payload.groups) {
@@ -776,45 +811,6 @@ export default function App() {
             setIFBState(null);
           }
 
-          if (message.type === "chat:message") {
-            const msg = message.payload;
-            setChatMessages((prev) => {
-              const channelMsgs = prev[msg.channelId] ?? [];
-              return { ...prev, [msg.channelId]: [...channelMsgs, msg] };
-            });
-            if (msg.userId !== current.session?.user.id) {
-              playNotificationSound("chatMessage");
-            }
-            setChatOpen((openChannel) => {
-              if (openChannel !== msg.channelId && msg.userId !== current.session?.user.id) {
-                setUnreadCounts((prev) => ({
-                  ...prev,
-                  [msg.channelId]: (prev[msg.channelId] ?? 0) + 1,
-                }));
-                const channelName =
-                  current.session?.channels?.find((c) => c.id === msg.channelId)?.name ??
-                  "Chat";
-                const channelId = msg.channelId;
-                toast(`${channelName}: ${msg.username}`, {
-                  description: msg.text.length > 80 ? msg.text.slice(0, 80) + "…" : msg.text,
-                  duration: 4000,
-                  action: {
-                    label: "Open",
-                    onClick: () => setChatOpen(channelId),
-                  },
-                });
-              }
-              return openChannel;
-            });
-          }
-
-          if (message.type === "chat:history") {
-            setChatMessages((prev) => ({
-              ...prev,
-              [message.payload.channelId]: message.payload.messages,
-            }));
-          }
-
           if (message.type === "recording:state") {
             setRecordingActiveIds(message.payload.activeChannelIds);
           }
@@ -856,7 +852,7 @@ export default function App() {
           return;
         }
 
-        setInputLevel(level);
+        setLocalLevel(level);
       },
       onRemoteLevelsChange: (levels) => {
         if (!active) {
@@ -891,9 +887,8 @@ export default function App() {
       setAudioError(undefined);
       setAudioReady(false);
       setInputDevices([]);
-      setInputLevel(0);
+      resetLevels();
       setRemoteTalkers([]);
-      setRemoteLevels({});
       setConnectionQuality(undefined);
       setOnlineUsers([]);
       setDirectCall(null);
@@ -1034,7 +1029,7 @@ export default function App() {
   }, [audioReady, sidetone]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    chatEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [chatMessages, chatOpen]);
 
   useEffect(() => {
@@ -1161,9 +1156,8 @@ export default function App() {
     if (state.realtimeState !== "connected") {
       mediaControllerRef.current.resetConnection();
       setAudioReady(false);
-      setInputLevel(0);
+      resetLevels();
       setRemoteTalkers([]);
-      setRemoteLevels({});
       return;
     }
 
@@ -1265,6 +1259,7 @@ export default function App() {
     if (!audioReady || state.realtimeState !== "connected") return;
 
     const heldKeys = new Set<string>();
+    const panelOpen = settingsOpen || noticesOpen || chatOpen !== null;
 
     function isInputFocused(): boolean {
       const el = document.activeElement;
@@ -1273,16 +1268,46 @@ export default function App() {
       return tag === "input" || tag === "textarea" || tag === "select" || (el as HTMLElement).isContentEditable;
     }
 
+    function isInteractiveTarget(target: EventTarget | null): boolean {
+      return (
+        target instanceof Element &&
+        target.closest(
+          'button, a[href], [role="button"], [role="switch"], [role="tab"], [role="checkbox"], [role="radio"], [role="menuitem"]',
+        ) !== null
+      );
+    }
+
     function handleKeyDown(event: KeyboardEvent): void {
       if (isInputFocused()) return;
       if (event.repeat) return;
 
       const { key } = event;
 
-      // Esc — stop all active talk
+      // Esc — close the open panel first; stopping all talk stays the fallback.
       if (key === "Escape") {
+        if (noticesOpen) {
+          setNoticesOpen(false);
+          return;
+        }
+        if (chatOpen) {
+          setChatOpen(null);
+          return;
+        }
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          return;
+        }
+
         const talkChannelIds = state.operatorState?.talkChannelIds ?? [];
         for (const id of talkChannelIds) stopTalk(id, true);
+        return;
+      }
+
+      // Panels own their keyboard scope; shortcuts resume when they close.
+      if (panelOpen) return;
+
+      // Space on a focused control belongs to that control, not to channel 1.
+      if (key === " " && isInteractiveTarget(event.target)) {
         return;
       }
 
@@ -1327,7 +1352,14 @@ export default function App() {
 
       const { key } = event;
 
+      if (key === " " && isInteractiveTarget(event.target)) {
+        return;
+      }
+
       if (key === " ") {
+        if (!heldKeys.has("Space")) {
+          return;
+        }
         heldKeys.delete("Space");
         const ch = visibleChannels[0];
         if (ch) stopTalk(ch.id);
@@ -1335,6 +1367,9 @@ export default function App() {
       }
 
       if (/^[1-9]$/.test(key)) {
+        if (!heldKeys.has(key)) {
+          return;
+        }
         heldKeys.delete(key);
         const idx = Number(key) - 1;
         const ch = visibleChannels[idx];
@@ -1349,7 +1384,7 @@ export default function App() {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [audioReady, state.realtimeState, state.operatorState, visibleChannels, startTalk, stopTalk, updateListen]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [audioReady, state.realtimeState, state.operatorState, visibleChannels, startTalk, stopTalk, updateListen, settingsOpen, noticesOpen, chatOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleLogin(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -1662,7 +1697,6 @@ export default function App() {
 
   function sendSignalToChannel(channelId: string, signalType: CallSignalType): void {
     realtimeClientRef.current?.sendCallSignal(signalType, { channelId });
-    setSignalMenuChannelId(undefined);
   }
 
   function sendChatMessage(channelId: string): void {
@@ -1755,6 +1789,12 @@ export default function App() {
 
   return (
     <main className="min-h-screen">
+      <div aria-atomic="true" aria-live="polite" className="sr-only" role="status">
+        {liveStatusMessage}
+      </div>
+      <div aria-atomic="true" aria-live="assertive" className="sr-only" role="alert">
+        {liveAlertMessage}
+      </div>
       <Toaster
         position="bottom-right"
         theme="dark"
@@ -1774,23 +1814,18 @@ export default function App() {
           }
         >
           <div className={isSignedIn ? "max-w-4xl space-y-3" : "max-w-3xl space-y-4"}>
-            <Badge variant="accent">{isSignedIn ? "Live operator surface" : "Control surface preview"}</Badge>
-            <div className="space-y-3">
-              <h1
-                className={`text-balance font-semibold tracking-tight text-foreground ${
-                  isSignedIn ? "text-3xl sm:text-4xl" : "text-4xl sm:text-5xl"
-                }`}
-              >
-                {isSignedIn ? (state.status?.name ?? "CueCommX") : "CueCommX Web Client"}
-              </h1>
-
-            </div>
+            <h1
+              className={`text-balance font-semibold tracking-tight text-foreground ${
+                isSignedIn ? "text-3xl sm:text-4xl" : "text-4xl sm:text-5xl"
+              }`}
+            >
+              {isSignedIn ? (state.status?.name ?? "CueCommX") : "CueCommX Web Client"}
+            </h1>
             {isSignedIn ? (
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex flex-wrap gap-3">
                   <Badge variant="success">{state.session?.user.role ?? "operator"}</Badge>
                   <Badge variant={connectionBadge.variant}>{connectionBadge.label}</Badge>
-                  <Badge variant={audioStatusBadge.variant}>{audioStatusBadge.label}</Badge>
                   <Badge variant="accent">
                     {state.session?.channels.length ?? 0} assigned channel
                     {(state.session?.channels.length ?? 0) === 1 ? "" : "s"}
@@ -1809,12 +1844,12 @@ export default function App() {
             ) : null}
             {isSignedIn && tallySources.some((s) => s.state !== "none") ? (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-background/40 px-3 py-2 text-sm">
-                <span className="font-semibold text-muted-foreground">TALLY</span>
+                <span className="font-semibold text-muted-foreground">Tally</span>
                 {tallySources
                   .filter((s) => s.state === "program")
                   .map((s) => (
                     <span
-                      className="flex items-center gap-1.5 rounded-md bg-destructive px-2 py-0.5 text-xs font-bold text-destructive-foreground"
+                      className="flex items-center gap-1.5 rounded-md bg-danger px-2 py-0.5 text-xs font-bold text-danger-foreground"
                       key={s.sourceId}
                     >
                       <Circle className="h-2 w-2 fill-current" /> PROGRAM: {s.sourceName}
@@ -1853,17 +1888,14 @@ export default function App() {
 
         {state.status ? (
           !isSignedIn ? (
-            <section className="grid gap-6 xl:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
+            <section className="max-w-xl">
               <Card>
                 <CardHeader>
-                  <CardDescription>
-                    {state.status.needsAdminSetup ? "System onboarding" : "Operator sign-in"}
-                  </CardDescription>
                   <CardTitle>
                     {state.status.needsAdminSetup ? "Waiting for the first admin" : "Join local intercom"}
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent className="space-y-5">
                   {state.status.needsAdminSetup ? (
                     <p className="text-sm leading-6 text-muted-foreground">
                       The admin dashboard needs to create the first account before operators can
@@ -1871,20 +1903,20 @@ export default function App() {
                     </p>
                   ) : (
                     <form className="space-y-4" onSubmit={(event) => void handleLogin(event)}>
-                      <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                        <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                          Current server
-                        </p>
+                      <div className="space-y-2 border-b border-border/60 pb-4">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                          <span className="text-sm font-medium text-foreground">Server</span>
+                          <span className="text-sm text-muted-foreground">
+                            {connectionBadge.label} · {state.status.connectedUsers} live operator
+                            {state.status.connectedUsers === 1 ? "" : "s"}
+                          </span>
+                        </div>
                         <a
-                          className="mt-2 block break-all text-sm font-medium text-primary underline-offset-4 hover:underline"
+                          className="block break-all text-sm text-primary underline decoration-border underline-offset-4 hover:decoration-primary"
                           href={currentConnectUrl}
                         >
                           {currentConnectUrl}
                         </a>
-                        <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                          Only the join details matter here. Browser audio setup appears after you
-                          sign in, when the operator surface can actually use it.
-                        </p>
                       </div>
 
                       <div className="space-y-2">
@@ -1928,53 +1960,22 @@ export default function App() {
                   )}
 
                   {state.loginError ? (
-                    <div className="rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger">
+                    <div
+                      className="rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+                      role="alert"
+                    >
                       {state.loginError}
                     </div>
                   ) : null}
 
                   {state.realtimeError ? (
-                    <div className="rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning">
+                    <div
+                      className="rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
+                      role="alert"
+                    >
                       {state.realtimeError}
                     </div>
                   ) : null}
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardDescription>Before you join</CardDescription>
-                  <CardTitle>Only the essentials</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4 text-sm text-muted-foreground">
-                  <p className="leading-6">
-                    Enter the operator name, confirm the local server, and join. Audio activation,
-                    mic metering, and live transport details stay out of the way until they are
-                    relevant.
-                  </p>
-                  <div className="grid gap-3">
-                    <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                        Live link
-                      </p>
-                      <p className="mt-2 font-medium text-foreground">{connectionBadge.label}</p>
-                      <p className="mt-1">
-                        {state.status.connectedUsers} live operator
-                        {state.status.connectedUsers === 1 ? "" : "s"} on this server.
-                      </p>
-                    </div>
-                    <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                        Local URL
-                      </p>
-                      <a
-                        className="mt-2 block break-all font-medium text-primary underline-offset-4 hover:underline"
-                        href={currentConnectUrl}
-                      >
-                        {currentConnectUrl}
-                      </a>
-                    </div>
-                  </div>
                 </CardContent>
               </Card>
             </section>
@@ -2035,7 +2036,7 @@ export default function App() {
                 ) : null}
 
                 {allPageActive ? (
-                  <div className="flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm font-medium text-amber-400">
+                  <div className="flex items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm font-medium text-warning">
                     <Megaphone className="h-4 w-4 shrink-0" />
                     <span className="flex-1">All-Page by {allPageActive.username}</span>
                     {allPageActive.userId === state.session?.user.id ? (
@@ -2056,10 +2057,10 @@ export default function App() {
                     {incomingSignals.map((signal) => {
                       const colorClass =
                         signal.signalType === "call"
-                          ? "border-red-500/50 bg-red-500/10 text-red-400"
+                          ? "border-danger/50 bg-danger/10 text-danger"
                           : signal.signalType === "go"
-                            ? "border-green-500/50 bg-green-500/10 text-green-400"
-                            : "border-amber-500/50 bg-amber-500/10 text-amber-400";
+                            ? "border-success/50 bg-success/10 text-success"
+                            : "border-warning/50 bg-warning/10 text-warning";
                       const flash = signal.signalType === "call" || signal.signalType === "go" ? " animate-pulse" : "";
 
                       return (
@@ -2117,7 +2118,7 @@ export default function App() {
                 ) : null}
 
                 {incomingCall ? (
-                  <div className="flex items-center gap-3 rounded-xl border border-blue-500/50 bg-blue-500/10 px-4 py-3 text-sm font-medium text-blue-400 animate-pulse">
+                  <div className="flex items-center gap-3 rounded-xl border border-primary/50 bg-primary/10 px-4 py-3 text-sm font-medium text-primary animate-pulse">
                     <Phone className="h-4 w-4" />
                     <span className="flex-1">
                       Incoming call from {incomingCall.fromUsername}
@@ -2144,8 +2145,8 @@ export default function App() {
                 {directCall ? (
                   <div className={`flex items-center gap-3 rounded-xl border px-4 py-3 text-sm font-medium ${
                     directCall.state === "active"
-                      ? "border-green-500/50 bg-green-500/10 text-green-400"
-                      : "border-blue-500/50 bg-blue-500/10 text-blue-400"
+                      ? "border-success/50 bg-success/10 text-success"
+                      : "border-primary/50 bg-primary/10 text-primary"
                   }`}>
                     {directCall.state === "active" ? <Link className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
                     <span className="flex-1">
@@ -2184,8 +2185,8 @@ export default function App() {
                     const isSource = isProgramChannel && channel.sourceUserId === state.session?.user.id;
 
                     return (
-                      <Card className="overflow-hidden" key={channel.id}>
-                        <div className="h-1.5 w-full" style={{ backgroundColor: channel.color }} />
+                      <Card className="relative" key={channel.id}>
+                        <div className="h-1.5 w-full rounded-t-2xl" style={{ backgroundColor: channel.color }} />
                           <CardHeader className="space-y-4">
                             <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
                               <div className="min-w-0 space-y-1">
@@ -2240,7 +2241,7 @@ export default function App() {
                                 <MessageCircle className="h-4 w-4" />
                                 <span>Chat</span>
                                 {(unreadCounts[channel.id] ?? 0) > 0 ? (
-                                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-destructive-foreground">
+                                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-danger-foreground">
                                     {unreadCounts[channel.id]}
                                   </span>
                                 ) : null}
@@ -2342,7 +2343,7 @@ export default function App() {
 
                           <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_auto]">
                             <div className="space-y-2">
-                              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-medium text-muted-foreground">
                                 <label htmlFor={`channel-volume-${channel.id}`}>Monitor volume</label>
                                 <span>{monitorVolume}%</span>
                               </div>
@@ -2363,7 +2364,7 @@ export default function App() {
                               />
                             </div>
                             <div className="space-y-2">
-                              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-medium text-muted-foreground">
                                 <label htmlFor={`channel-pan-${channel.id}`}>Stereo pan</label>
                                 <span>{channelPan === 0 ? "C" : channelPan < 0 ? `L${Math.round(Math.abs(channelPan) * 100)}` : `R${Math.round(channelPan * 100)}`}</span>
                               </div>
@@ -2417,57 +2418,16 @@ export default function App() {
                               >
                                 VOX
                               </Button>
-                              <div className="relative ml-auto">
-                                <Button
-                                  disabled={!controlsReady || !permission?.canTalk}
-                                  onClick={() =>
-                                    setSignalMenuChannelId(
-                                      signalMenuChannelId === channel.id ? undefined : channel.id,
-                                    )
-                                  }
-                                  size="sm"
-                                  type="button"
-                                  variant="ghost"
-                                >
-                                  Signal
-                                </Button>
-                                {signalMenuChannelId === channel.id ? (
-                                  <div className="absolute right-0 z-10 mt-1 flex flex-col gap-1 rounded-xl border border-border bg-card p-2 shadow-lg">
-                                    <Button
-                                      className="justify-start text-red-400"
-                                      onClick={() => sendSignalToChannel(channel.id, "call")}
-                                      size="sm"
-                                      type="button"
-                                      variant="ghost"
-                                    >
-                                      <Phone className="h-3.5 w-3.5 mr-1" /> Call
-                                    </Button>
-                                    <Button
-                                      className="justify-start text-amber-400"
-                                      onClick={() => sendSignalToChannel(channel.id, "standby")}
-                                      size="sm"
-                                      type="button"
-                                      variant="ghost"
-                                    >
-                                      <Timer className="h-3.5 w-3.5 mr-1" /> Standby
-                                    </Button>
-                                    <Button
-                                      className="justify-start text-green-400"
-                                      onClick={() => sendSignalToChannel(channel.id, "go")}
-                                      size="sm"
-                                      type="button"
-                                      variant="ghost"
-                                    >
-                                      <Check className="h-3.5 w-3.5 mr-1" /> Go
-                                    </Button>
-                                  </div>
-                                ) : null}
-                              </div>
+                              <SignalMenu
+                                channelName={channel.name}
+                                disabled={!controlsReady || !permission?.canTalk}
+                                onSelect={(type) => sendSignalToChannel(channel.id, type)}
+                              />
                             </div>
                           </div>
 
-                          <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                            <div className="flex flex-col gap-2 text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+                          <div className="border-t border-border/60 pt-4">
+                            <div className="flex flex-col gap-2 text-xs font-medium text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
                               <span className="inline-flex items-center gap-2">
                                 <span
                                   aria-hidden="true"
@@ -2497,19 +2457,10 @@ export default function App() {
 
                           {/* Per-channel audio level meter */}
                           {talkersOnChannel.length > 0 ? (
-                            <div className="mt-3">
-                              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                                <Volume2 className="h-3 w-3" />
-                                <span>Channel level</span>
-                                <span className="ml-auto">{remoteLevels[channel.id] ?? 0}%</span>
-                              </div>
-                              <div className="relative mt-1 h-2 overflow-hidden rounded-full bg-secondary/70">
-                                <div
-                                  className="h-full rounded-full bg-[linear-gradient(90deg,hsl(var(--primary))_0%,#10B981_55%,#F59E0B_100%)] transition-[width] duration-150"
-                                  style={{ width: `${remoteLevels[channel.id] ?? 0}%` }}
-                                />
-                              </div>
-                            </div>
+                            <ChannelLevelMeter
+                              channelId={channel.id}
+                              channelName={channel.name}
+                            />
                           ) : null}
                         </CardContent>
                       </Card>
@@ -2520,7 +2471,6 @@ export default function App() {
                 {!directCall && !incomingCall ? (
                   <Card>
                     <CardHeader>
-                      <CardDescription>Point-to-point</CardDescription>
                       <CardTitle>Direct Call</CardTitle>
                     </CardHeader>
                     <CardContent>
@@ -2544,7 +2494,7 @@ export default function App() {
                             ))}
                           </div>
                           {!audioReady ? (
-                            <p className="text-xs text-amber-400">
+                            <p className="text-xs text-warning">
                               Arm audio in the Audio panel before placing a call.
                             </p>
                           ) : null}
@@ -2556,12 +2506,12 @@ export default function App() {
 
                 {/* IFB active indicator */}
                 {ifbState ? (
-                  <Card className="border-amber-500/50 bg-amber-500/10">
+                  <Card className="border-warning/50 bg-warning/10">
                     <CardContent className="flex items-center justify-between gap-4 p-4">
                       <div className="flex items-center gap-3">
-                        <Headphones className="h-5 w-5 text-amber-500" />
+                        <Headphones className="h-5 w-5 text-warning" />
                         <div>
-                          <p className="font-semibold text-amber-200">IFB Active</p>
+                          <p className="font-semibold text-warning">IFB Active</p>
                           <p className="text-sm text-muted-foreground">
                             {ifbState.fromUsername} is speaking to you — program audio ducked
                           </p>
@@ -2576,7 +2526,6 @@ export default function App() {
                  !directCall ? (
                   <Card>
                     <CardHeader>
-                      <CardDescription>Interrupted Fold-Back</CardDescription>
                       <CardTitle>IFB Talk</CardTitle>
                     </CardHeader>
                     <CardContent>
@@ -2603,7 +2552,7 @@ export default function App() {
                             ))}
                           </div>
                           {!audioReady ? (
-                            <p className="text-xs text-amber-400">
+                            <p className="text-xs text-warning">
                               Arm audio in the Audio panel before starting an IFB.
                             </p>
                           ) : null}
@@ -2616,7 +2565,7 @@ export default function App() {
 
               {confidenceChannels.length > 0 ? (
                 <div className="space-y-3">
-                  <h3 className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                  <h3 className="text-xs font-medium text-muted-foreground">
                     <Headphones className="mr-1.5 inline h-3.5 w-3.5" />
                     Confidence Feeds
                   </h3>
@@ -2625,8 +2574,8 @@ export default function App() {
                       const listening = listenChannelIds.includes(channel.id);
                       const monitorVolume = channelVolumes[channel.id] ?? 100;
                       return (
-                        <Card className="overflow-hidden" key={channel.id}>
-                          <div className="h-1.5 w-full" style={{ backgroundColor: channel.color }} />
+                        <Card className="relative" key={channel.id}>
+                          <div className="h-1.5 w-full rounded-t-2xl" style={{ backgroundColor: channel.color }} />
                           <CardHeader>
                             <div className="flex items-center justify-between">
                               <div className="min-w-0 space-y-1">
@@ -2650,7 +2599,7 @@ export default function App() {
                           </CardHeader>
                           <CardContent>
                             <div className="space-y-2">
-                              <div className="flex items-center justify-between text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                              <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
                                 <label htmlFor={`confidence-vol-${channel.id}`}>Volume</label>
                                 <span>{monitorVolume}%</span>
                               </div>
@@ -2683,21 +2632,15 @@ export default function App() {
         ) : null}
       </div>
 
-      {settingsOpen ? (
-        <div className="fixed inset-y-0 right-0 z-50 flex w-full max-w-lg flex-col border-l border-border bg-background shadow-xl">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Settings className="h-4 w-4 text-muted-foreground" />
-              <span className="font-semibold">Settings</span>
-            </div>
-            <Button onClick={() => setSettingsOpen(false)} size="sm" type="button" variant="ghost">
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <SidePanel
+        icon={<Settings className="h-4 w-4 text-muted-foreground" />}
+        onClose={() => setSettingsOpen(false)}
+        open={settingsOpen}
+        title="Settings"
+      >
+        <div className="space-y-4 p-4">
             <Card>
               <CardHeader>
-                <CardDescription>{audioReady ? "Audio settings" : "Browser audio"}</CardDescription>
                 <CardTitle>{audioReady ? "Audio armed for comms" : "Arm browser audio"}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -2754,9 +2697,9 @@ export default function App() {
                         ))}
                       </select>
                     </div>
-                    <SignalMeter label="Mic input level" value={inputLevel} />
+                    <MicLevelMeter />
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                      <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
                         <label htmlFor="master-volume">Master monitor volume</label>
                         <span>{masterVolume}%</span>
                       </div>
@@ -2772,17 +2715,17 @@ export default function App() {
                       />
                     </div>
                     <div className="space-y-2">
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                      <p className="text-xs font-medium text-muted-foreground">
                         Audio processing
                       </p>
-                      <div className="grid gap-2">
+                      <div className="divide-y divide-border/60">
                         {([
                           ["noiseSuppression", "Noise suppression"],
                           ["autoGainControl", "Auto gain control"],
                           ["echoCancellation", "Echo cancellation"],
                         ] as const).map(([key, label]) => (
                           <label
-                            className="flex cursor-pointer items-center justify-between rounded-lg border border-border/60 bg-background/35 px-3 py-2"
+                            className="flex cursor-pointer items-center justify-between py-2.5"
                             key={key}
                           >
                             <span className="text-sm text-foreground">{label}</span>
@@ -2802,10 +2745,10 @@ export default function App() {
                       </div>
                     </div>
                     <div className="space-y-2">
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                      <p className="text-xs font-medium text-muted-foreground">
                         VOX settings
                       </p>
-                      <div className="space-y-3 rounded-lg border border-border/60 bg-background/35 p-3">
+                      <div className="space-y-3 border-t border-border/60 pt-4">
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-xs text-muted-foreground">
                             <label htmlFor="vox-threshold">Threshold</label>
@@ -2851,10 +2794,10 @@ export default function App() {
                       </div>
                     </div>
                     <div className="space-y-2">
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                      <p className="text-xs font-medium text-muted-foreground">
                         Sidetone (mic monitor)
                       </p>
-                      <div className="space-y-3 rounded-lg border border-border/60 bg-background/35 p-3">
+                      <div className="space-y-3 border-t border-border/60 pt-4">
                         <label className="flex cursor-pointer items-center justify-between">
                           <span className="text-sm text-foreground">Enable sidetone</span>
                           <input
@@ -2895,10 +2838,10 @@ export default function App() {
                       </div>
                     </div>
                     <div className="space-y-2">
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                      <p className="text-xs font-medium text-muted-foreground">
                         Audio ducking
                       </p>
-                      <div className="space-y-3 rounded-lg border border-border/60 bg-background/35 p-3">
+                      <div className="space-y-3 border-t border-border/60 pt-4">
                         <label className="flex cursor-pointer items-center justify-between">
                           <span className="text-sm text-foreground">Enable auto-ducking</span>
                           <input
@@ -2964,7 +2907,7 @@ export default function App() {
                     </Button>
                     {preflightState.step !== "idle" ? (
                       <div className="space-y-2 rounded-xl border border-border/60 bg-background/35 p-4">
-                        <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                        <p className="text-xs font-medium text-muted-foreground">
                           Preflight audio test
                         </p>
                         {preflightState.step === "tone" ? (
@@ -2980,10 +2923,10 @@ export default function App() {
                           <p className="text-sm text-foreground flex items-center gap-2"><Volume1 className="h-4 w-4 shrink-0" /> Playing back your recording…</p>
                         ) : null}
                         {preflightState.step === "done" && preflightState.passed ? (
-                          <p className="text-sm text-green-400 flex items-center gap-2"><Check className="h-4 w-4 shrink-0" /> Audio test passed</p>
+                          <p className="text-sm text-success flex items-center gap-2"><Check className="h-4 w-4 shrink-0" /> Audio test passed</p>
                         ) : null}
                         {preflightState.step === "done" && preflightState.passed === false ? (
-                          <p className="text-sm text-red-400 flex items-center gap-2"><X className="h-4 w-4 shrink-0" /> {preflightState.error ?? "Audio test failed"}</p>
+                          <p className="text-sm text-danger flex items-center gap-2"><X className="h-4 w-4 shrink-0" /> {preflightState.error ?? "Audio test failed"}</p>
                         ) : null}
                         {preflightState.step !== "done" ? (
                           <Button
@@ -3016,81 +2959,46 @@ export default function App() {
                 <CardDescription>Drag to set the order channels appear in your view.</CardDescription>
               </CardHeader>
               <CardContent>
-                {visibleChannels.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No channels assigned.</p>
-                ) : (
-                  <>
-                    <DndContext
-                      sensors={dndSensors}
-                      collisionDetection={closestCenter}
-                      onDragEnd={(event: DragEndEvent) => {
-                        const { active, over } = event;
-                        if (over && active.id !== over.id) {
-                          const base = channelOrder.length ? channelOrder : visibleChannels.map((ch) => ch.id);
-                          const oldIndex = base.indexOf(active.id as string);
-                          const newIndex = base.indexOf(over.id as string);
-                          if (oldIndex !== -1 && newIndex !== -1) {
-                            setChannelOrder(arrayMove(base, oldIndex, newIndex));
-                          }
-                        }
-                      }}
-                    >
-                      <SortableContext
-                        items={visibleChannels.map((ch) => ch.id)}
-                        strategy={verticalListSortingStrategy}
-                      >
-                        <div className="space-y-1.5">
-                          {visibleChannels.map((channel) => (
-                            <SortableChannelItem key={channel.id} channel={channel} />
-                          ))}
-                        </div>
-                      </SortableContext>
-                    </DndContext>
-                    {channelOrder.length > 0 ? (
-                      <Button
-                        className="mt-3 w-full justify-center"
-                        onClick={() => setChannelOrder([])}
-                        size="sm"
-                        type="button"
-                        variant="ghost"
-                      >
-                        Reset to default order
-                      </Button>
-                    ) : null}
-                  </>
-                )}
+                <Suspense
+                  fallback={<p className="text-sm text-muted-foreground">Loading arrangement…</p>}
+                >
+                  <ArrangeChannels
+                    channelOrder={channelOrder}
+                    channels={visibleChannels}
+                    onOrderChange={setChannelOrder}
+                  />
+                </Suspense>
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader>
-                <CardDescription>Quick reference</CardDescription>
                 <CardTitle className="flex items-center gap-2">
                   <Keyboard className="h-4 w-4" />
                   Keyboard shortcuts
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="grid gap-2 text-sm">
-                  <div className="flex items-center justify-between rounded-lg border border-border/60 bg-background/35 px-3 py-2">
+                <div className="divide-y divide-border/60 text-sm">
+                  <div className="flex items-center justify-between py-2.5">
                     <span className="text-muted-foreground">Push-to-talk (first channel)</span>
-                    <kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground">Space</kbd>
+                    <kbd className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground">Space</kbd>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg border border-border/60 bg-background/35 px-3 py-2">
+                  <div className="flex items-center justify-between py-2.5">
                     <span className="text-muted-foreground">Talk on channel 1–9</span>
-                    <kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground">1</kbd>–<kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground">9</kbd>
+                    <kbd className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground">1</kbd>–<kbd className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground">9</kbd>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg border border-border/60 bg-background/35 px-3 py-2">
+                  <div className="flex items-center justify-between py-2.5">
                     <span className="text-muted-foreground">Toggle listen channel 1–9</span>
-                    <kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground">F1</kbd>–<kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground">F9</kbd>
+                    <kbd className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground">F1</kbd>–<kbd className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground">F9</kbd>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg border border-border/60 bg-background/35 px-3 py-2">
+                  <div className="flex items-center justify-between py-2.5">
                     <span className="text-muted-foreground">Stop all talk</span>
-                    <kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground">Esc</kbd>
+                    <kbd className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground">Esc</kbd>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg border border-border/60 bg-background/35 px-3 py-2">
+                  <div className="flex items-center justify-between py-2.5">
                     <span className="text-muted-foreground">Headset button PTT</span>
-                    <kbd className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground"><Headphones className="h-3 w-3 inline" /></kbd>
+                    <kbd className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground"><Headphones className="h-3 w-3 inline" /></kbd>
                   </div>
                 </div>
                 <p className="mt-3 text-xs text-muted-foreground">
@@ -3101,7 +3009,6 @@ export default function App() {
 
             <Card>
               <CardHeader>
-                <CardDescription>Alerts &amp; tones</CardDescription>
                 <CardTitle className="flex items-center gap-2">
                   <Bell className="h-4 w-4" /> Notification sounds
                 </CardTitle>
@@ -3110,15 +3017,16 @@ export default function App() {
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-medium">Enable notification sounds</span>
                   <button
-                    type="button"
-                    role="switch"
+                    aria-label="Enable notification sounds"
                     aria-checked={notificationSettings.enabled}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors after:absolute after:-inset-2.5 after:rounded-full after:content-[''] ${notificationSettings.enabled ? "bg-primary" : "bg-muted"}`}
                     onClick={() => {
                       const next = { ...notificationSettings, enabled: !notificationSettings.enabled };
                       setNotificationSettings(next);
                       setNotificationSoundSettings(next);
                     }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${notificationSettings.enabled ? "bg-primary" : "bg-muted"}`}
+                    role="switch"
+                    type="button"
                   >
                     <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${notificationSettings.enabled ? "translate-x-5" : "translate-x-0"}`} />
                   </button>
@@ -3126,19 +3034,22 @@ export default function App() {
                 {notificationSettings.enabled ? (
                   <>
                     <div>
-                      <label className="text-xs text-muted-foreground">Alert volume</label>
+                      <label className="text-xs text-muted-foreground" htmlFor="notification-volume">
+                        Alert volume
+                      </label>
                       <input
-                        type="range"
-                        min={0}
+                        className={`mt-1 ${sliderClassName}`}
+                        id="notification-volume"
                         max={100}
-                        value={notificationSettings.volume}
+                        min={0}
                         onChange={(e) => {
                           const vol = Number(e.target.value);
                           const next = { ...notificationSettings, volume: vol };
                           setNotificationSettings(next);
                           setNotificationSoundSettings(next);
                         }}
-                        className="mt-1 w-full accent-primary"
+                        type="range"
+                        value={notificationSettings.volume}
                       />
                       <span className="text-xs text-muted-foreground">{notificationSettings.volume}%</span>
                     </div>
@@ -3170,88 +3081,78 @@ export default function App() {
 
             <Card>
               <CardHeader>
-                <CardDescription>Session overview</CardDescription>
                 <CardTitle>Live link and monitor state</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
-                  <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                    <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                      Connection
-                    </p>
-                    <p className="mt-2 font-medium text-foreground">{connectionBadge.label}</p>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {state.status?.connectedUsers ?? 0} live operator
-                      {(state.status?.connectedUsers ?? 0) === 1 ? "" : "s"} on this server.
-                    </p>
-                  </div>
-                  <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                    <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                      Approx. browser RTT
-                    </p>
-                    <p className="mt-2 font-medium text-foreground">{latencyLabel}</p>
-                  </div>
-                  <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                    <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                      Media quality
-                    </p>
-                    <p className={`mt-2 flex items-center gap-2 font-medium ${qualityInfo.color}`}>
-                      <span className={`inline-block h-2.5 w-2.5 rounded-full ${qualityInfo.dotClass}`} />
-                      {qualityInfo.label}
-                    </p>
-                    <p className="mt-1 text-sm text-muted-foreground">{qualityInfo.detail}</p>
-                    {bandwidthTier ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Codec: {bandwidthTier.bitrate / 1000}kbps{bandwidthTier.fec ? " +FEC" : ""}
-                        {bandwidthTier.tier !== "good" ? ` (adapted — ${bandwidthTier.tier})` : ""}
+                <dl className="divide-y divide-border/60">
+                  <div className="flex items-baseline justify-between gap-4 py-3 first:pt-0">
+                    <dt className="text-sm text-muted-foreground">Connection</dt>
+                    <dd className="text-right">
+                      <p className="font-medium text-foreground">{connectionBadge.label}</p>
+                      <p className="text-sm text-muted-foreground">
+                        {state.status?.connectedUsers ?? 0} live operator
+                        {(state.status?.connectedUsers ?? 0) === 1 ? "" : "s"} on this server.
                       </p>
-                    ) : null}
+                    </dd>
                   </div>
-                  <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                    <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                      Monitor routes
-                    </p>
-                    <p className="mt-2 font-medium text-foreground">
-                      {listenChannelIds.length} active listen route
-                      {listenChannelIds.length === 1 ? "" : "s"}
-                    </p>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Local volume trim follows each enabled channel.
-                    </p>
+                  <div className="flex items-baseline justify-between gap-4 py-3">
+                    <dt className="text-sm text-muted-foreground">Browser RTT</dt>
+                    <dd className="font-medium text-foreground">{latencyLabel}</dd>
                   </div>
-                  <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                    <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                      Heard now
-                    </p>
-                    <p className="mt-2 font-medium text-foreground">
-                      {liveRemoteTalkerUsernames.length} remote talker
-                      {liveRemoteTalkerUsernames.length === 1 ? "" : "s"}
-                    </p>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Active voices currently routed into this client.
-                    </p>
+                  <div className="flex items-baseline justify-between gap-4 py-3">
+                    <dt className="text-sm text-muted-foreground">Media quality</dt>
+                    <dd className="text-right">
+                      <p className={`flex items-center justify-end gap-2 font-medium ${qualityInfo.color}`}>
+                        <span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${qualityInfo.dotClass}`} />
+                        {qualityInfo.label}
+                      </p>
+                      <p className="text-sm text-muted-foreground">{qualityInfo.detail}</p>
+                      {bandwidthTier ? (
+                        <p className="text-xs text-muted-foreground">
+                          Codec: {bandwidthTier.bitrate / 1000}kbps{bandwidthTier.fec ? " +FEC" : ""}
+                          {bandwidthTier.tier !== "good" ? ` (adapted — ${bandwidthTier.tier})` : ""}
+                        </p>
+                      ) : null}
+                    </dd>
                   </div>
-                </div>
+                  <div className="flex items-baseline justify-between gap-4 py-3">
+                    <dt className="text-sm text-muted-foreground">Monitor routes</dt>
+                    <dd className="text-right">
+                      <p className="font-medium text-foreground">
+                        {listenChannelIds.length} active listen route
+                        {listenChannelIds.length === 1 ? "" : "s"}
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        Local volume trim follows each enabled channel.
+                      </p>
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4 py-3">
+                    <dt className="text-sm text-muted-foreground">Heard now</dt>
+                    <dd className="text-right">
+                      <p className="font-medium text-foreground">
+                        {liveRemoteTalkerUsernames.length} remote talker
+                        {liveRemoteTalkerUsernames.length === 1 ? "" : "s"}
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        Active voices currently routed into this client.
+                      </p>
+                    </dd>
+                  </div>
+                </dl>
 
-                <div className="rounded-2xl border border-border/60 bg-background/35 p-4">
-                  <div className="flex items-start gap-3">
-                    <RadioTower className="mt-1 h-4 w-4 shrink-0 text-primary" />
-                    <div className="space-y-2">
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                        Current server
-                      </p>
-                      <a
-                        className="break-all text-sm font-medium text-primary underline-offset-4 hover:underline"
-                        href={currentConnectUrl}
-                      >
-                        {currentConnectUrl}
-                      </a>
-                    </div>
-                  </div>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-border/60 pt-4">
+                  <span className="text-sm text-muted-foreground">Current server</span>
+                  <a
+                    className="break-all text-sm font-medium text-primary underline decoration-border underline-offset-4 hover:decoration-primary"
+                    href={currentConnectUrl}
+                  >
+                    {currentConnectUrl}
+                  </a>
                 </div>
 
                 <div className="space-y-3">
-                  <div className="inline-flex items-center gap-2 text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                  <div className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
                     <Activity className="h-3.5 w-3.5 text-primary" />
                     Live remote talkers
                   </div>
@@ -3280,19 +3181,15 @@ export default function App() {
 
             <Card>
               <CardHeader>
-                <CardDescription>Legal</CardDescription>
                 <CardTitle className="flex items-center gap-2">
                   <FileText className="h-4 w-4 text-muted-foreground" />
                   Third-party notices
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="mb-3 text-sm text-muted-foreground">
-                  CueCommX is built on {notices.length} open-source packages.
-                </p>
                 <Button
                   className="w-full justify-center"
-                  onClick={() => { setNoticesOpen(true); setNoticesSearch(""); }}
+                  onClick={() => setNoticesOpen(true)}
                   type="button"
                   variant="outline"
                 >
@@ -3312,82 +3209,55 @@ export default function App() {
                 Sign out
               </Button>
             </div>
-          </div>
         </div>
-      ) : null}
+      </SidePanel>
 
-      {/* Third-party notices overlay */}
-      {noticesOpen ? (
-        <div className="fixed inset-y-0 right-0 z-[60] flex w-full max-w-lg flex-col border-l border-border bg-background shadow-xl">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <div className="flex items-center gap-2">
-              <FileText className="h-4 w-4 text-muted-foreground" />
-              <span className="font-semibold">Third-party notices</span>
-            </div>
-            <Button onClick={() => setNoticesOpen(false)} size="sm" type="button" variant="ghost">
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-          <div className="border-b border-border px-4 py-2">
-            <input
-              autoFocus
-              className="w-full rounded-md border border-border bg-muted/30 px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-              onChange={(e) => setNoticesSearch(e.target.value)}
-              placeholder="Search packages…"
-              type="search"
-              value={noticesSearch}
-            />
-          </div>
-          <div className="flex-1 overflow-y-auto">
-            {notices
-              .filter((n) =>
-                !noticesSearch || n.name.toLowerCase().includes(noticesSearch.toLowerCase()),
-              )
-              .map((n) => (
-                <div
-                  className="flex items-start justify-between gap-3 border-b border-border/40 px-4 py-2.5 last:border-0"
-                  key={n.name}
-                >
-                  <div className="min-w-0">
-                    {n.url ? (
-                      <a
-                        className="truncate text-sm font-medium text-foreground hover:text-primary hover:underline"
-                        href={n.url}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        {n.name}
-                      </a>
-                    ) : (
-                      <span className="truncate text-sm font-medium text-foreground">{n.name}</span>
-                    )}
-                  </div>
-                  <span className="flex-shrink-0 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                    {n.license}
-                  </span>
-                </div>
-              ))}
-          </div>
-        </div>
-      ) : null}
+      <Suspense fallback={null}>
+        <ThirdPartyNoticesPanel
+          onClose={() => setNoticesOpen(false)}
+          open={noticesOpen}
+        />
+      </Suspense>
 
       {chatOpen ? (() => {
         const channelName = state.session?.channels.find((c) => c.id === chatOpen)?.name ?? chatOpen;
         const msgs = chatMessages[chatOpen] ?? [];
 
         return (
-          <div className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-background shadow-xl">
-            <div className="flex items-center justify-between border-b border-border px-4 py-3">
-              <div className="flex items-center gap-2">
-                <MessageCircle className="h-4 w-4 text-muted-foreground" />
-                <span className="font-semibold">{channelName}</span>
-                <span className="text-xs text-muted-foreground">Chat</span>
+          <SidePanel
+            icon={<MessageCircle className="h-4 w-4 text-muted-foreground" />}
+            onClose={() => setChatOpen(null)}
+            open
+            subtitle="Chat"
+            title={channelName}
+            widthClassName="max-w-md"
+            footer={
+              <div className="border-t border-border p-3">
+                <form
+                  className="flex gap-2"
+                  onSubmit={(e) => { e.preventDefault(); sendChatMessage(chatOpen); }}
+                >
+                  <label className="sr-only" htmlFor="chat-message">
+                    Message {channelName}
+                  </label>
+                  <input
+                    autoFocus
+                    className="flex-1 rounded-lg border border-input bg-secondary px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    id="chat-message"
+                    maxLength={500}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Type a message…"
+                    type="text"
+                    value={chatInput}
+                  />
+                  <Button aria-label="Send message" disabled={!chatInput.trim()} size="sm" type="submit" variant="default">
+                    <Send aria-hidden="true" className="h-4 w-4" />
+                  </Button>
+                </form>
               </div>
-              <Button onClick={() => setChatOpen(null)} size="sm" type="button" variant="ghost">
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            }
+          >
+            <div className="space-y-3 p-4">
               {msgs.length === 0 ? (
                 <p className="text-center text-sm text-muted-foreground pt-8">No messages yet. Start the conversation!</p>
               ) : (
@@ -3419,26 +3289,7 @@ export default function App() {
               )}
               <div ref={chatEndRef} />
             </div>
-            <div className="border-t border-border p-3">
-              <form
-                className="flex gap-2"
-                onSubmit={(e) => { e.preventDefault(); sendChatMessage(chatOpen); }}
-              >
-                <input
-                  autoFocus
-                  className="flex-1 rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                  maxLength={500}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Type a message..."
-                  type="text"
-                  value={chatInput}
-                />
-                <Button disabled={!chatInput.trim()} size="sm" type="submit" variant="default">
-                  <Send className="h-4 w-4" />
-                </Button>
-              </form>
-            </div>
-          </div>
+          </SidePanel>
         );
       })() : null}
     </main>

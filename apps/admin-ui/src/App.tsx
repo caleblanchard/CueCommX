@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, type FormEvent, useCallback, useEffect, useState } from "react";
 
 import {
   CueCommXRealtimeClient,
@@ -32,10 +32,39 @@ import { AdminNav } from "./components/AdminNav.js";
 import { ChannelsPage } from "./pages/ChannelsPage.js";
 import { DashboardPage } from "./pages/DashboardPage.js";
 import { GroupsPage } from "./pages/GroupsPage.js";
-import { IntegrationsPage } from "./pages/IntegrationsPage.js";
 import { UsersPage } from "./pages/UsersPage.js";
 
 export type AdminPage = "dashboard" | "users" | "channels" | "groups" | "integrations";
+
+const ADMIN_PAGES: AdminPage[] = ["dashboard", "users", "channels", "groups", "integrations"];
+
+interface AdminRoute {
+  page: AdminPage;
+  recording?: string;
+}
+
+function parseHash(hash: string): AdminRoute {
+  const [path = "", query = ""] = hash.replace(/^#\/?/, "").split("?");
+  const value = path.split("/")[0];
+  const page = ADMIN_PAGES.includes(value as AdminPage) ? (value as AdminPage) : "dashboard";
+  const recording = new URLSearchParams(query).get("recording") ?? undefined;
+
+  return { page, recording: page === "integrations" ? recording : undefined };
+}
+
+function hashForRoute(route: AdminRoute): string {
+  const params = new URLSearchParams();
+  if (route.page === "integrations" && route.recording) {
+    params.set("recording", route.recording);
+  }
+  const query = params.toString();
+
+  return `#/${route.page}${query ? `?${query}` : ""}`;
+}
+
+const IntegrationsPage = lazy(() =>
+  import("./pages/IntegrationsPage.js").then((module) => ({ default: module.IntegrationsPage })),
+);
 
 const ADMIN_TOKEN_KEY = "cuecommx_admin_token";
 
@@ -170,7 +199,29 @@ export default function App() {
   const [state, setState] = useState<ViewState>(initialState);
   const [adminRealtimeState, setAdminRealtimeState] =
     useState<RealtimeConnectionState>("idle");
-  const [currentPage, setCurrentPage] = useState<AdminPage>("dashboard");
+
+  const [route, setRoute] = useState<AdminRoute>(() =>
+    typeof window === "undefined" ? { page: "dashboard" } : parseHash(window.location.hash),
+  );
+  useEffect(() => {
+    const desired = hashForRoute(route);
+    if (window.location.hash !== desired) {
+      window.location.hash = desired;
+    }
+  }, [route]);
+
+  useEffect(() => {
+    function syncRouteFromHash(): void {
+      setRoute(parseHash(window.location.hash));
+    }
+
+    window.addEventListener("hashchange", syncRouteFromHash);
+    window.addEventListener("popstate", syncRouteFromHash);
+    return () => {
+      window.removeEventListener("hashchange", syncRouteFromHash);
+      window.removeEventListener("popstate", syncRouteFromHash);
+    };
+  }, []);
   const [setupUsername, setSetupUsername] = useState("");
   const [setupPin, setSetupPin] = useState("");
   const [loginUsername, setLoginUsername] = useState("");
@@ -1117,6 +1168,9 @@ export default function App() {
 
   async function handleDeleteRecording(filename: string): Promise<void> {
     if (!state.session) return;
+    if (!window.confirm(`Delete recording ${filename}? This removes the local file.`)) {
+      return;
+    }
     try {
       await fetch(`/api/admin/recordings/${encodeURIComponent(filename)}`, {
         method: "DELETE",
@@ -1128,6 +1182,9 @@ export default function App() {
 
   async function handlePruneRecordings(): Promise<void> {
     if (!state.session) return;
+    if (!window.confirm(`Delete recordings older than ${pruneDays} days?`)) {
+      return;
+    }
     try {
       await fetch("/api/admin/recordings", {
         method: "DELETE",
@@ -1157,20 +1214,24 @@ export default function App() {
       }).catch(() => { /* best-effort */ });
     }
     setState((current) => ({ ...current, session: undefined }));
-    setCurrentPage("dashboard");
+    setRoute({ page: "dashboard" });
   }
 
+  const requiresSession =
+    route.page === "users" || route.page === "groups" || route.page === "integrations";
+  const activePage: AdminPage = requiresSession && !state.session ? "dashboard" : route.page;
+
   return (
-    <div className="flex min-h-screen">
+    <div className="flex min-h-screen flex-col lg:flex-row">
       <AdminNav
-        currentPage={currentPage}
-        onNavigate={setCurrentPage}
+        currentPage={activePage}
+        onNavigate={(page) => setRoute({ page })}
         session={state.session}
         onSignOut={handleSignOut}
         adminRealtimeState={adminRealtimeState}
       />
-      <div className="flex-1 overflow-auto">
-        {currentPage === "dashboard" && (
+      <div className="min-w-0 flex-1">
+        {activePage === "dashboard" && (
           <DashboardPage
             status={state.status}
             loading={state.loading}
@@ -1199,7 +1260,7 @@ export default function App() {
             onUnlatchChannel={(id) => void handleUnlatchChannel(id)}
           />
         )}
-        {currentPage === "users" && state.session && (
+        {activePage === "users" && state.session && (
           <UsersPage
             session={state.session}
             channels={state.channels}
@@ -1232,7 +1293,7 @@ export default function App() {
             formatLiveTalkSummary={formatLiveTalkSummary}
           />
         )}
-        {currentPage === "channels" && (
+        {activePage === "channels" && (
           <ChannelsPage
             session={state.session}
             channels={state.channels}
@@ -1259,7 +1320,7 @@ export default function App() {
             onDeleteChannel={(ch) => void handleDeleteChannel(ch)}
           />
         )}
-        {currentPage === "groups" && state.session && (
+        {activePage === "groups" && state.session && (
           <GroupsPage
             session={state.session}
             channels={state.channels}
@@ -1278,7 +1339,10 @@ export default function App() {
             onDeleteGroup={(g) => void handleDeleteGroup(g)}
           />
         )}
-        {currentPage === "integrations" && (
+        {activePage === "integrations" && (
+          <Suspense
+            fallback={<p className="p-6 text-sm text-muted-foreground">Loading integrations…</p>}
+          >
           <IntegrationsPage
             session={state.session}
             channels={state.channels}
@@ -1297,7 +1361,12 @@ export default function App() {
             onPruneDaysChange={setPruneDays}
             onTallyExpandedChange={setTallyExpanded}
             formatFileSize={formatFileSize}
+            onViewingFilenameChange={(filename) =>
+              setRoute({ page: "integrations", recording: filename })
+            }
+            viewingFilename={route.page === "integrations" ? route.recording : undefined}
           />
+          </Suspense>
         )}
       </div>
     </div>

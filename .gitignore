@@ -6,5 +6,11 @@ coverage/
 data/
 apps/server/data/
 
-# TLS private keys (certs are OK to commit)
+# TLS private keys (self-signed certs are OK to commit)
 certs/*.key
+
+# Let's Encrypt certificates deployed from certbot
+certs/live/
+
+# Local deployment environment (site-specific)
+.env

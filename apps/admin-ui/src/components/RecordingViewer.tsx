@@ -1,4 +1,5 @@
 import * as React from "react";
+import { X } from "lucide-react";
 
 import {
   Dialog,
@@ -8,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog.js";
+import { Button } from "./ui/button.js";
 
 interface RecordingEvent {
   timestamp: number;
@@ -156,8 +158,10 @@ export function RecordingViewer({ filename, sessionToken, onClose }: RecordingVi
               <DialogTitle>{data?.channelName ?? "Recording"}</DialogTitle>
               <DialogDescription className="mt-0.5 truncate">{filename}</DialogDescription>
             </div>
-            <DialogClose className="ml-4 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted hover:text-foreground">
-              ✕
+            <DialogClose asChild>
+              <Button aria-label="Close recording" size="icon" type="button" variant="ghost">
+                <X aria-hidden="true" className="h-4 w-4" />
+              </Button>
             </DialogClose>
           </div>
         </DialogHeader>
@@ -168,43 +172,41 @@ export function RecordingViewer({ filename, sessionToken, onClose }: RecordingVi
           )}
 
           {error && (
-            <p className="py-8 text-center text-sm text-destructive">Error: {error}</p>
+            <p className="py-8 text-center text-sm text-danger" role="alert">Error: {error}</p>
           )}
 
           {data && !loading && (
             <div className="space-y-5">
               {/* Summary row */}
-              <div className="grid grid-cols-3 gap-3">
-                <div className="rounded-lg border border-border/40 bg-background/30 px-3 py-2">
-                  <p className="text-xs text-muted-foreground">Duration</p>
-                  <p className="mt-0.5 font-mono text-sm font-medium text-foreground">
+              <dl className="grid grid-cols-3 divide-x divide-border/40">
+                <div className="pr-3">
+                  <dt className="text-xs text-muted-foreground">Duration</dt>
+                  <dd className="mt-0.5 font-mono text-sm font-medium text-foreground">
                     {data.durationMs ? formatDuration(data.durationMs) : "—"}
-                  </p>
+                  </dd>
                 </div>
-                <div className="rounded-lg border border-border/40 bg-background/30 px-3 py-2">
-                  <p className="text-xs text-muted-foreground">Total talk time</p>
-                  <p className="mt-0.5 font-mono text-sm font-medium text-foreground">
+                <div className="px-3">
+                  <dt className="text-xs text-muted-foreground">Total talk time</dt>
+                  <dd className="mt-0.5 font-mono text-sm font-medium text-foreground">
                     {totalTalkMs > 0 ? formatDuration(totalTalkMs) : "—"}
-                  </p>
+                  </dd>
                 </div>
-                <div className="rounded-lg border border-border/40 bg-background/30 px-3 py-2">
-                  <p className="text-xs text-muted-foreground">Participants</p>
-                  <p className="mt-0.5 font-mono text-sm font-medium text-foreground">
+                <div className="pl-3">
+                  <dt className="text-xs text-muted-foreground">Participants</dt>
+                  <dd className="mt-0.5 font-mono text-sm font-medium text-foreground">
                     {data.participants.length}
-                  </p>
+                  </dd>
                 </div>
-              </div>
+              </dl>
 
               {/* Talk segments */}
               {data.talkSegments.length > 0 && (
                 <div className="space-y-2">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Talk log
-                  </h4>
-                  <div className="space-y-1.5">
+                  <h3 className="text-sm font-semibold text-foreground">Talk log</h3>
+                  <div className="divide-y divide-border/40">
                     {data.talkSegments.map((seg, i) => (
                       <div
-                        className="flex items-center justify-between rounded-md border border-border/30 bg-background/20 px-3 py-1.5 text-sm"
+                        className="flex items-center justify-between gap-3 py-1.5 text-sm"
                         key={i}
                       >
                         <div className="flex items-center gap-2">
@@ -229,13 +231,13 @@ export function RecordingViewer({ filename, sessionToken, onClose }: RecordingVi
 
               {/* Raw event timeline */}
               <details className="group">
-                <summary className="cursor-pointer select-none text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground">
+                <summary className="cursor-pointer select-none text-sm font-semibold text-foreground hover:text-primary">
                   Raw event log ({data.events.length} events)
                 </summary>
                 <div className="mt-2 space-y-1">
                   {data.events.map((ev, i) => (
                     <div
-                      className="flex items-start gap-3 rounded px-2 py-1 font-mono text-xs even:bg-muted/20"
+                      className="flex items-start gap-3 rounded px-2 py-1 font-mono text-xs even:bg-secondary/40"
                       key={i}
                     >
                       <span className="shrink-0 text-muted-foreground">

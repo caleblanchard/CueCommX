@@ -5,10 +5,7 @@ import { cn } from "../../lib/cn.js";
 export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn(
-        "rounded-2xl border border-border/70 bg-card/85 shadow-panel backdrop-blur-xl",
-        className,
-      )}
+      className={cn("rounded-2xl border border-border/70 bg-card shadow-panel", className)}
       {...props}
     />
   );
@@ -25,10 +22,7 @@ export function CardTitle({ className, ...props }: HTMLAttributes<HTMLHeadingEle
 export function CardDescription({ className, ...props }: HTMLAttributes<HTMLParagraphElement>) {
   return (
     <p
-      className={cn(
-        "text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground",
-        className,
-      )}
+      className={cn("text-sm leading-6 text-muted-foreground", className)}
       {...props}
     />
   );

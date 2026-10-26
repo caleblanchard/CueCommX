@@ -18,15 +18,14 @@ services:
       CUECOMMX_RTC_MAX_PORT: ${CUECOMMX_RTC_MAX_PORT:-41000}
       CUECOMMX_LOG_LEVEL: ${CUECOMMX_LOG_LEVEL:-info}
       # Optional: hostname/domain for the operator QR code and connect URL.
-      # CUECOMMX_PRIMARY_HOST: ${CUECOMMX_PRIMARY_HOST:-}
-      # Uncomment to enable HTTPS (both HTTP and HTTPS run simultaneously):
-      # CUECOMMX_HTTPS_PORT: ${CUECOMMX_HTTPS_PORT:-3443}
-      # CUECOMMX_TLS_CERT_FILE: ${CUECOMMX_TLS_CERT_FILE:-/etc/cuecommx/certs/server.crt}
-      # CUECOMMX_TLS_KEY_FILE: ${CUECOMMX_TLS_KEY_FILE:-/etc/cuecommx/certs/server.key}
+      CUECOMMX_PRIMARY_HOST: ${CUECOMMX_PRIMARY_HOST:-}
+      # HTTPS runs alongside HTTP when a certificate and key are provided.
+      CUECOMMX_HTTPS_PORT: ${CUECOMMX_HTTPS_PORT:-3443}
+      CUECOMMX_TLS_CERT_FILE: ${CUECOMMX_TLS_CERT_FILE:-}
+      CUECOMMX_TLS_KEY_FILE: ${CUECOMMX_TLS_KEY_FILE:-}
     volumes:
       - cuecommx-data:/var/lib/cuecommx/data
-      # Uncomment to mount TLS certificates:
-      # - ./certs:/etc/cuecommx/certs:ro
+      - ./certs:/etc/cuecommx/certs:ro
 
 volumes:
   cuecommx-data:

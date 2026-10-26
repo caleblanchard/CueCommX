@@ -1,4 +1,4 @@
-import { Device } from "mediasoup-client";
+import type { Device as MediasoupDevice } from "mediasoup-client";
 import type {
   Consumer,
   DtlsParameters as MediasoupDtlsParameters,
@@ -483,7 +483,7 @@ export class WebMediaController {
 
   private currentInputDeviceId: string | undefined;
 
-  private device: Device | undefined;
+  private device: MediasoupDevice | undefined;
 
   private inputLevelTimer: number | undefined;
 
@@ -630,6 +630,8 @@ export class WebMediaController {
     await this.ensureLocalCapture(inputDeviceId);
 
     if (!this.device) {
+      // Loaded on demand so the initial bundle stays small until audio is armed.
+      const { Device } = await import("mediasoup-client");
       this.device = await Device.factory();
       const routerRtpCapabilities = await this.options.realtimeClient.requestMediaCapabilities();
 

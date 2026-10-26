@@ -1,20 +1,9 @@
 import { type FormEvent } from "react";
 
-import * as Separator from "@radix-ui/react-separator";
-import {
-  type AuthSuccessResponse,
-  type ChannelInfo,
-  type GroupInfo,
-} from "@cuecommx/protocol";
+import { type AuthSuccessResponse, type ChannelInfo, type GroupInfo } from "@cuecommx/protocol";
 
 import { Button } from "../components/ui/button.js";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "../components/ui/card.js";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card.js";
 import { inputClassName } from "../lib/form-styles.js";
 
 interface GroupsPageProps {
@@ -28,7 +17,7 @@ interface GroupsPageProps {
   groupName: string;
   groupChannelIds: string[];
   onGroupNameChange: (v: string) => void;
-  onGroupChannelIdsChange: (channelIds: string[]) => void;
+  onGroupChannelIdsChange: (v: string[]) => void;
   onSubmit: (e: FormEvent<HTMLFormElement>) => void;
   onCancelEdit: () => void;
   onEditGroup: (group: GroupInfo) => void;
@@ -53,22 +42,19 @@ export function GroupsPage({
   onDeleteGroup,
 }: GroupsPageProps) {
   return (
-    <div className="mx-auto max-w-5xl px-6 py-8 sm:px-8">
+    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
       <div className="space-y-6">
-        <div className="space-y-2">
+        <header className="space-y-2">
           <h1 className="text-3xl font-semibold tracking-tight text-foreground">Groups</h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm leading-6 text-muted-foreground">
             Organize channels into named groups to control what each crew member sees.
           </p>
-        </div>
+        </header>
 
         {session ? (
-          <Card className="h-fit">
+          <Card>
             <CardHeader>
-              <CardDescription>Group management</CardDescription>
-              <CardTitle>
-                {editingGroupId ? "Edit group" : "Create a group"}
-              </CardTitle>
+              <CardTitle>{editingGroupId ? "Edit group" : "Create a group"}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-5">
               <form className="space-y-4" onSubmit={onSubmit}>
@@ -85,45 +71,41 @@ export function GroupsPage({
                   />
                 </div>
 
-                <div className="space-y-3">
-                  <div className="space-y-1">
-                    <h3 className="text-sm font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                      Channels in group
-                    </h3>
-                    <p className="text-sm leading-6 text-muted-foreground">
-                      Select which channels appear when this group is active. Global channels always appear regardless.
-                    </p>
-                  </div>
-
-                  <div className="grid gap-3">
+                <div className="space-y-2 border-t border-border/60 pt-4">
+                  <h3 className="text-sm font-semibold text-foreground">Channels in group</h3>
+                  <p className="text-sm leading-6 text-muted-foreground">
+                    Select which channels appear when this group is active. Global channels always
+                    appear regardless.
+                  </p>
+                  <ul className="divide-y divide-border/60">
                     {channels.map((channel) => (
-                      <label
-                        className="inline-flex items-center gap-3 rounded-xl border border-border/70 bg-background/60 px-4 py-3 text-sm text-foreground"
-                        key={channel.id}
-                      >
-                        <input
-                          checked={groupChannelIds.includes(channel.id)}
-                          onChange={(event) =>
-                            onGroupChannelIdsChange(
-                              event.target.checked
-                                ? [...groupChannelIds, channel.id]
-                                : groupChannelIds.filter((id) => id !== channel.id),
-                            )
-                          }
-                          type="checkbox"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="h-3 w-3 rounded-full"
-                          style={{ backgroundColor: channel.color }}
-                        />
-                        {channel.name}
-                        {channel.isGlobal ? (
-                          <span className="text-xs text-muted-foreground">(Global)</span>
-                        ) : null}
-                      </label>
+                      <li key={channel.id}>
+                        <label className="flex items-center gap-3 py-2.5 text-sm text-foreground">
+                          <input
+                            checked={groupChannelIds.includes(channel.id)}
+                            className="h-4 w-4 accent-primary"
+                            onChange={(event) =>
+                              onGroupChannelIdsChange(
+                                event.target.checked
+                                  ? [...groupChannelIds, channel.id]
+                                  : groupChannelIds.filter((id) => id !== channel.id),
+                              )
+                            }
+                            type="checkbox"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="h-3 w-3 rounded-full"
+                            style={{ backgroundColor: channel.color }}
+                          />
+                          {channel.name}
+                          {channel.isGlobal ? (
+                            <span className="text-xs text-muted-foreground">(Global)</span>
+                          ) : null}
+                        </label>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 </div>
 
                 <div className="flex flex-wrap gap-3">
@@ -145,76 +127,66 @@ export function GroupsPage({
               </form>
 
               {groupActionError ? (
-                <div className="rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger">
+                <div
+                  className="rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+                  role="alert"
+                >
                   {groupActionError}
                 </div>
               ) : null}
 
               {groups.length > 0 ? (
-                <>
-                  <Separator.Root
-                    className="h-px w-full bg-border/60"
-                    decorative
-                    orientation="horizontal"
-                  />
-
-                  <div className="space-y-4">
-                    {groups.map((group, index) => (
-                      <div className="space-y-4" key={group.id}>
-                        <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
-                          <div className="flex flex-wrap items-start justify-between gap-4">
-                            <div className="space-y-1">
-                              <p className="font-medium text-foreground">{group.name}</p>
-                              <p className="text-sm text-muted-foreground">
-                                {group.channelIds.length} channel{group.channelIds.length !== 1 ? "s" : ""}{" "}
-                                • {group.channelIds
-                                  .map((id) => channels.find((ch) => ch.id === id)?.name ?? id)
-                                  .join(", ")}
-                              </p>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button
-                                aria-label={`Edit ${group.name}`}
-                                onClick={() => onEditGroup(group)}
-                                type="button"
-                                variant="outline"
-                              >
-                                Edit
-                              </Button>
-                              <Button
-                                aria-label={`Delete ${group.name}`}
-                                disabled={groupDeletePendingId === group.id}
-                                onClick={() => onDeleteGroup(group)}
-                                type="button"
-                                variant="danger"
-                              >
-                                {groupDeletePendingId === group.id
-                                  ? "Deleting..."
-                                  : "Delete"}
-                              </Button>
-                            </div>
-                          </div>
+                <div className="border-t border-border/60 pt-4">
+                  <ul className="divide-y divide-border/60">
+                    {groups.map((group) => (
+                      <li
+                        className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                        key={group.id}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="font-medium text-foreground">{group.name}</p>
+                          <p className="text-sm text-muted-foreground">
+                            {group.channelIds.length} channel
+                            {group.channelIds.length !== 1 ? "s" : ""} ·{" "}
+                            {group.channelIds
+                              .map((id) => channels.find((ch) => ch.id === id)?.name ?? id)
+                              .join(", ")}
+                          </p>
                         </div>
-
-                        {index < groups.length - 1 ? (
-                          <Separator.Root
-                            className="h-px w-full bg-border/60"
-                            decorative
-                            orientation="horizontal"
-                          />
-                        ) : null}
-                      </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            aria-label={`Edit ${group.name}`}
+                            onClick={() => onEditGroup(group)}
+                            size="sm"
+                            type="button"
+                            variant="outline"
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            aria-label={`Delete ${group.name}`}
+                            disabled={groupDeletePendingId === group.id}
+                            onClick={() => onDeleteGroup(group)}
+                            size="sm"
+                            type="button"
+                            variant="danger"
+                          >
+                            {groupDeletePendingId === group.id ? "Deleting..." : "Delete"}
+                          </Button>
+                        </div>
+                      </li>
                     ))}
-                  </div>
-                </>
+                  </ul>
+                </div>
               ) : null}
             </CardContent>
           </Card>
         ) : (
-          <div className="text-sm leading-6 text-muted-foreground">
-            Sign in as admin to manage groups.
-          </div>
+          <Card>
+            <CardContent className="text-sm leading-6 text-muted-foreground">
+              Sign in as admin to manage groups.
+            </CardContent>
+          </Card>
         )}
       </div>
     </div>

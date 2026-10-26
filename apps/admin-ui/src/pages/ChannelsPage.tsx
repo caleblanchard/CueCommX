@@ -1,22 +1,11 @@
 import { Headphones, Radio } from "lucide-react";
 import { type FormEvent } from "react";
 
-import * as Separator from "@radix-ui/react-separator";
-import {
-  type AdminDashboardUser,
-  type AuthSuccessResponse,
-  type ChannelInfo,
-} from "@cuecommx/protocol";
+import { type AdminDashboardUser, type AuthSuccessResponse, type ChannelInfo } from "@cuecommx/protocol";
 
 import { Badge } from "../components/ui/badge.js";
 import { Button } from "../components/ui/button.js";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "../components/ui/card.js";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card.js";
 import { inputClassName } from "../lib/form-styles.js";
 
 interface ChannelsPageProps {
@@ -45,6 +34,12 @@ interface ChannelsPageProps {
   onDeleteChannel: (channel: ChannelInfo) => void;
 }
 
+const CHANNEL_TYPE_LABEL: Record<ChannelInfo["channelType"], string> = {
+  intercom: "Intercom",
+  program: "Program",
+  confidence: "Confidence",
+};
+
 export function ChannelsPage({
   session,
   channels,
@@ -71,20 +66,17 @@ export function ChannelsPage({
   onDeleteChannel,
 }: ChannelsPageProps) {
   return (
-    <div className="mx-auto max-w-5xl px-6 py-8 sm:px-8">
+    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
       <div className="space-y-6">
-        <div className="space-y-2">
+        <header className="space-y-2">
           <h1 className="text-3xl font-semibold tracking-tight text-foreground">Channels</h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm leading-6 text-muted-foreground">
             Configure intercom channels, program feeds, and confidence monitors.
           </p>
-        </div>
+        </header>
 
-        <Card className="h-fit">
+        <Card>
           <CardHeader>
-            <CardDescription>
-              {session ? "Channel management" : "Default channels"}
-            </CardDescription>
             <CardTitle>
               {editingChannelId
                 ? "Edit channel"
@@ -96,7 +88,7 @@ export function ChannelsPage({
           <CardContent className="space-y-5">
             {session ? (
               <form className="space-y-4" onSubmit={onSubmit}>
-                <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_180px]">
+                <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground" htmlFor="channel-name">
                       Channel name
@@ -111,32 +103,32 @@ export function ChannelsPage({
                   </div>
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground" htmlFor="channel-color">
-                      Hex color
+                      Channel color
                     </label>
-                    <input
-                      className={inputClassName}
-                      id="channel-color"
-                      onChange={(event) => onChannelColorChange(event.target.value)}
-                      placeholder="#22C55E"
-                      value={channelColor}
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        aria-label="Pick channel color"
+                        className="h-12 w-14 shrink-0 cursor-pointer rounded-xl border border-input bg-background p-1"
+                        id="channel-color"
+                        onChange={(event) => onChannelColorChange(event.target.value)}
+                        type="color"
+                        value={channelColor}
+                      />
+                      <input
+                        aria-label="Channel hex color"
+                        className={inputClassName}
+                        onChange={(event) => onChannelColorChange(event.target.value)}
+                        placeholder="#22C55E"
+                        value={channelColor}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 rounded-2xl border border-border/60 bg-background/35 px-4 py-3">
-                  <span
-                    aria-hidden="true"
-                    className="h-4 w-4 rounded-full shadow-[0_0_0_4px_rgba(148,163,184,0.08)]"
-                    style={{ backgroundColor: channelColor }}
-                  />
-                  <p className="text-sm text-muted-foreground">
-                    Preview the live channel swatch before saving it to the control surface.
-                  </p>
-                </div>
-
-                <label className="inline-flex items-center gap-3 rounded-xl border border-border/70 bg-background/60 px-4 py-3 text-sm text-foreground">
+                <label className="inline-flex items-center gap-3 text-sm text-foreground">
                   <input
                     checked={channelIsGlobal}
+                    className="h-4 w-4 accent-primary"
                     onChange={(event) => onChannelIsGlobalChange(event.target.checked)}
                     type="checkbox"
                   />
@@ -144,11 +136,12 @@ export function ChannelsPage({
                 </label>
 
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-foreground">Channel type</label>
-                  <div className="flex gap-4">
+                  <span className="text-sm font-medium text-foreground">Channel type</span>
+                  <div className="grid gap-2 sm:flex sm:flex-wrap sm:gap-4">
                     <label className="inline-flex items-center gap-2 text-sm text-foreground">
                       <input
                         checked={channelType === "intercom"}
+                        className="h-4 w-4 accent-primary"
                         name="channelType"
                         onChange={() => onChannelTypeChange("intercom")}
                         type="radio"
@@ -158,26 +151,29 @@ export function ChannelsPage({
                     <label className="inline-flex items-center gap-2 text-sm text-foreground">
                       <input
                         checked={channelType === "program"}
+                        className="h-4 w-4 accent-primary"
                         name="channelType"
                         onChange={() => onChannelTypeChange("program")}
                         type="radio"
                       />
-                      <Radio className="h-3.5 w-3.5 inline mr-1" /> Program (one-way feed)
+                      <Radio aria-hidden="true" className="h-3.5 w-3.5" /> Program (one-way feed)
                     </label>
                     <label className="inline-flex items-center gap-2 text-sm text-foreground">
                       <input
                         checked={channelType === "confidence"}
+                        className="h-4 w-4 accent-primary"
                         name="channelType"
                         onChange={() => onChannelTypeChange("confidence")}
                         type="radio"
                       />
-                      <Headphones className="h-3.5 w-3.5 inline mr-1" /> Confidence (always-on monitor)
+                      <Headphones aria-hidden="true" className="h-3.5 w-3.5" /> Confidence
+                      (always-on monitor)
                     </label>
                   </div>
                 </div>
 
                 {channelType === "confidence" ? (
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-xs leading-5 text-muted-foreground">
                     Confidence channels are listen-only, always-on, and exempt from ducking.
                   </p>
                 ) : null}
@@ -188,7 +184,7 @@ export function ChannelsPage({
                       Source user (who produces audio on this feed)
                     </label>
                     <select
-                      className="w-full rounded-xl border border-border/70 bg-background/60 px-4 py-2.5 text-sm text-foreground"
+                      className={inputClassName}
                       id="sourceUser"
                       onChange={(event) => onChannelSourceUserIdChange(event.target.value)}
                       value={channelSourceUserId}
@@ -208,19 +204,20 @@ export function ChannelsPage({
                     Priority (1 = lowest, 10 = highest)
                   </label>
                   <select
-                    className="w-full rounded-xl border border-border/70 bg-background/60 px-4 py-2.5 text-sm text-foreground"
+                    className={inputClassName}
                     id="channelPriority"
                     onChange={(event) => onChannelPriorityChange(Number(event.target.value))}
                     value={channelPriority}
                   >
                     {Array.from({ length: 10 }, (_, i) => i + 1).map((p) => (
                       <option key={p} value={p}>
-                        {p}{p === 5 ? " (default)" : p >= 8 ? " (high)" : p <= 2 ? " (low)" : ""}
+                        {p}
+                        {p === 5 ? " (default)" : p >= 8 ? " (high)" : p <= 2 ? " (low)" : ""}
                       </option>
                     ))}
                   </select>
-                  <p className="text-xs text-muted-foreground">
-                    Higher-priority channels duck (reduce volume of) lower-priority channels when active.
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    Higher-priority channels duck lower-priority channels when active.
                   </p>
                 </div>
 
@@ -242,89 +239,81 @@ export function ChannelsPage({
                 </div>
               </form>
             ) : (
-              <div className="text-sm leading-6 text-muted-foreground">
+              <p className="text-sm leading-6 text-muted-foreground">
                 Sign in as an admin to create, rename, or remove channels.
-              </div>
+              </p>
             )}
 
             {channelActionError ? (
-              <div className="rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger">
+              <div
+                className="rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+                role="alert"
+              >
                 {channelActionError}
               </div>
             ) : null}
 
-            <Separator.Root
-              className="h-px w-full bg-border/60"
-              decorative
-              orientation="horizontal"
-            />
-
-            <div className="space-y-4">
-              {channels.map((channel, index) => (
-                <div className="space-y-4" key={channel.id}>
-                  <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        <span
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 rounded-full shadow-[0_0_0_4px_rgba(148,163,184,0.08)]"
-                          style={{ backgroundColor: channel.color }}
-                        />
-                        <div>
-                          <p className="font-medium text-foreground">{channel.name}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {channel.id} • Color-coded for faster scanning
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="neutral">{channel.color}</Badge>
-                        {channel.isGlobal ? (
-                          <Badge variant="accent">Global</Badge>
-                        ) : null}
-                        {channel.channelType === "program" ? (
-                          <Badge variant="accent"><Radio className="h-3 w-3 inline mr-1" /> Program</Badge>
-                        ) : null}
-                        {channel.channelType === "confidence" ? (
-                          <Badge variant="accent"><Headphones className="h-3 w-3 inline mr-1" /> Confidence</Badge>
-                        ) : null}
-                        {session ? (
-                          <>
-                            <Button
-                              aria-label={`Edit ${channel.name}`}
-                              onClick={() => onEditChannel(channel)}
-                              type="button"
-                              variant="outline"
-                            >
-                              Edit
-                            </Button>
-                            <Button
-                              aria-label={`Delete ${channel.name}`}
-                              disabled={channelDeletePendingId === channel.id}
-                              onClick={() => onDeleteChannel(channel)}
-                              type="button"
-                              variant="danger"
-                            >
-                              {channelDeletePendingId === channel.id
-                                ? "Deleting..."
-                                : "Delete"}
-                            </Button>
-                          </>
-                        ) : null}
+            <div className="border-t border-border/60 pt-4">
+              <ul className="divide-y divide-border/60">
+                {channels.map((channel) => (
+                  <li
+                    className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                    key={channel.id}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: channel.color }}
+                      />
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">{channel.name}</p>
+                        <p className="text-sm text-muted-foreground">
+                          {CHANNEL_TYPE_LABEL[channel.channelType]} · priority {channel.priority}
+                        </p>
                       </div>
                     </div>
-                  </div>
 
-                  {index < channels.length - 1 ? (
-                    <Separator.Root
-                      className="h-px w-full bg-border/60"
-                      decorative
-                      orientation="horizontal"
-                    />
-                  ) : null}
-                </div>
-              ))}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs text-muted-foreground">{channel.color}</span>
+                      {channel.isGlobal ? <Badge variant="accent">Global</Badge> : null}
+                      {channel.channelType === "program" ? (
+                        <Badge variant="accent">
+                          <Radio aria-hidden="true" className="inline h-3 w-3" /> Program
+                        </Badge>
+                      ) : null}
+                      {channel.channelType === "confidence" ? (
+                        <Badge variant="accent">
+                          <Headphones aria-hidden="true" className="inline h-3 w-3" /> Confidence
+                        </Badge>
+                      ) : null}
+                      {session ? (
+                        <>
+                          <Button
+                            aria-label={`Edit ${channel.name}`}
+                            onClick={() => onEditChannel(channel)}
+                            size="sm"
+                            type="button"
+                            variant="outline"
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            aria-label={`Delete ${channel.name}`}
+                            disabled={channelDeletePendingId === channel.id}
+                            onClick={() => onDeleteChannel(channel)}
+                            size="sm"
+                            type="button"
+                            variant="danger"
+                          >
+                            {channelDeletePendingId === channel.id ? "Deleting..." : "Delete"}
+                          </Button>
+                        </>
+                      ) : null}
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
           </CardContent>
         </Card>

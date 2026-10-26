@@ -22,11 +22,11 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
-  { page: "dashboard", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" />, requiresSession: false },
-  { page: "users", label: "Users", icon: <Users className="h-4 w-4" />, requiresSession: true },
-  { page: "channels", label: "Channels", icon: <Radio className="h-4 w-4" />, requiresSession: false },
-  { page: "groups", label: "Groups", icon: <Layers className="h-4 w-4" />, requiresSession: true },
-  { page: "integrations", label: "Integrations", icon: <Settings2 className="h-4 w-4" />, requiresSession: true },
+  { page: "dashboard", label: "Dashboard", icon: <LayoutDashboard aria-hidden="true" className="h-4 w-4" />, requiresSession: false },
+  { page: "users", label: "Users", icon: <Users aria-hidden="true" className="h-4 w-4" />, requiresSession: true },
+  { page: "channels", label: "Channels", icon: <Radio aria-hidden="true" className="h-4 w-4" />, requiresSession: false },
+  { page: "groups", label: "Groups", icon: <Layers aria-hidden="true" className="h-4 w-4" />, requiresSession: true },
+  { page: "integrations", label: "Integrations", icon: <Settings2 aria-hidden="true" className="h-4 w-4" />, requiresSession: true },
 ];
 
 export function AdminNav({
@@ -37,37 +37,46 @@ export function AdminNav({
   adminRealtimeState,
 }: AdminNavProps) {
   return (
-    <nav className="w-56 bg-card border-r border-border flex flex-col min-h-screen">
-      <div className="p-4 border-b border-border">
-        <p className="text-sm font-semibold text-foreground">CueCommX</p>
-        <p className="text-xs text-muted-foreground">Admin</p>
+    <nav
+      aria-label="Admin"
+      className="flex w-full shrink-0 flex-col border-b border-border bg-card lg:min-h-screen lg:w-56 lg:border-b-0 lg:border-r"
+    >
+      <div className="flex items-center justify-between gap-3 border-b border-border p-3 lg:block lg:p-4">
+        <div>
+          <p className="text-sm font-semibold text-foreground">CueCommX</p>
+          <p className="text-xs text-muted-foreground">Admin</p>
+        </div>
       </div>
 
-      <div className="flex-1 py-2">
+      <div className="flex flex-wrap gap-1 px-2 py-2 lg:flex-1 lg:flex-col lg:gap-0 lg:px-0 lg:py-2">
         {navItems.map((item) => {
           const isActive = currentPage === item.page;
           const locked = item.requiresSession && !session;
 
           if (locked) {
             return (
-              <div
-                className="flex items-center gap-3 px-4 py-2.5 text-sm text-muted-foreground/50 cursor-not-allowed"
+              <button
+                aria-label={`${item.label} — sign in as admin to access`}
+                className="flex shrink-0 cursor-not-allowed items-center gap-2 rounded-lg px-3 py-3 text-sm text-muted-foreground/50 lg:w-full lg:rounded-none lg:px-4"
+                disabled
                 key={item.page}
                 title="Sign in as admin to access this page"
+                type="button"
               >
                 {item.icon}
                 <span>{item.label}</span>
-                <Lock className="ml-auto h-3 w-3" />
-              </div>
+                <Lock aria-hidden="true" className="ml-auto h-3 w-3" />
+              </button>
             );
           }
 
           return (
             <button
-              className={`flex w-full items-center gap-3 px-4 py-2.5 text-sm transition-colors ${
+              aria-current={isActive ? "page" : undefined}
+              className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-3 text-sm transition-colors lg:w-full lg:rounded-none lg:px-4 ${
                 isActive
                   ? "bg-primary/10 text-primary"
-                  : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+                  : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
               }`}
               key={item.page}
               onClick={() => onNavigate(item.page)}
@@ -80,10 +89,16 @@ export function AdminNav({
         })}
       </div>
 
+      {!session ? (
+        <p className="border-t border-border px-4 py-3 text-xs leading-5 text-muted-foreground">
+          Sign in as admin to manage users, groups, and integrations.
+        </p>
+      ) : null}
+
       {session ? (
-        <div className="border-t border-border p-4 space-y-3">
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground truncate">{session.user.username}</p>
+        <div className="mt-auto flex items-center justify-between gap-3 border-t border-border p-3 lg:block lg:space-y-3 lg:p-4">
+          <div className="min-w-0 space-y-1">
+            <p className="truncate text-sm font-medium text-foreground">{session.user.username}</p>
             <div className="flex items-center gap-2">
               <Badge variant="accent">{session.user.role}</Badge>
               <Badge variant={adminRealtimeState === "connected" ? "success" : "warning"}>
@@ -92,7 +107,7 @@ export function AdminNav({
             </div>
           </div>
           <Button
-            className="w-full justify-center"
+            className="shrink-0 justify-center lg:w-full"
             onClick={onSignOut}
             size="sm"
             type="button"

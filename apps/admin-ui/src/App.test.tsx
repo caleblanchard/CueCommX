@@ -106,6 +106,7 @@ describe("Admin App", () => {
   afterEach(() => {
     cleanup();
     localStorage.clear();
+    window.location.hash = "";
     MockWebSocket.instances = [];
     vi.unstubAllGlobals();
   });
@@ -197,6 +198,7 @@ describe("Admin App", () => {
     expect(await screen.findByText("mDNS broadcast active")).toBeInTheDocument();
     expect(await screen.findByText("en7")).toBeInTheDocument();
     expect(await screen.findByText("Create the first admin")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Users — sign in as admin/ })).toBeDisabled();
     expect(await screen.findByLabelText("CueCommX connect QR")).toBeInTheDocument();
     expect(await screen.findAllByText("http://10.0.0.25:3000/")).not.toHaveLength(0);
 
@@ -211,8 +213,16 @@ describe("Admin App", () => {
     expect(await screen.findByRole("button", { name: "Sign Out" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Users" }));
     expect(await screen.findByRole("heading", { name: "Users" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/users");
+    expect(screen.getByRole("button", { name: "Users" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Dashboard" })).not.toHaveAttribute("aria-current");
     await waitFor(() => expect(screen.getAllByText("Chuck")).toHaveLength(2));
     expect(screen.getByLabelText("Display name")).toBeInTheDocument();
+
+    window.location.hash = "#/channels";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    expect(await screen.findByRole("heading", { name: "Channels" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/channels");
   });
 
   it("signs in an admin and manages the local roster", async () => {
@@ -341,6 +351,7 @@ describe("Admin App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create user" }));
 
     expect(await screen.findByText("Camera 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete Chuck" })).toBeDisabled();
     expect(await screen.findByText("Production (L/T)")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Delete Camera 1" }));
@@ -348,6 +359,15 @@ describe("Admin App", () => {
     await waitFor(() => {
       expect(screen.queryByText("Camera 1")).not.toBeInTheDocument();
     });
+
+    window.location.hash = "#/integrations?recording=recording.jsonl";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/integrations?recording=recording.jsonl");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close recording" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(window.location.hash).toBe("#/integrations");
   });
 
   it("shows live talkers and force-mutes an active user", async () => {
@@ -563,7 +583,7 @@ describe("Admin App", () => {
     await waitFor(() => {
       expect(screen.queryByText("Live on Production.")).not.toBeInTheDocument();
     });
-    expect(screen.getAllByText("Connected and standing by.")).not.toHaveLength(0);
+    expect(screen.getAllByText("Camera 1").length).toBeGreaterThan(0);
   });
 
   it("manages channels from the admin dashboard", async () => {
@@ -698,11 +718,12 @@ describe("Admin App", () => {
     expect(await screen.findByRole("button", { name: "Sign Out" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Channels" }));
     expect(await screen.findByRole("heading", { name: "Channels" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/channels");
 
     fireEvent.change(screen.getByLabelText("Channel name"), {
       target: { value: "Front of House" },
     });
-    fireEvent.change(screen.getByLabelText("Hex color"), {
+    fireEvent.change(screen.getByLabelText("Channel hex color"), {
       target: { value: "#22C55E" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create channel" }));
@@ -715,7 +736,7 @@ describe("Admin App", () => {
     fireEvent.change(screen.getByLabelText("Channel name"), {
       target: { value: "Broadcast" },
     });
-    fireEvent.change(screen.getByLabelText("Hex color"), {
+    fireEvent.change(screen.getByLabelText("Channel hex color"), {
       target: { value: "#0EA5E9" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save channel" }));

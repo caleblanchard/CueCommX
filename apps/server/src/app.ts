@@ -136,6 +136,10 @@ function resolveStaticBundlePath(explicitPath: string | undefined, relativePath:
   return existsSync(defaultPath) ? defaultPath : undefined;
 }
 
+function normalizeHostname(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/\.$/, "");
+}
+
 export function createApp(options: CreateAppOptions) {
   const database = options.database ?? new DatabaseService({ dbPath: options.config.dbPath });
   const sessionStore = options.sessionStore ?? new SessionStore();
@@ -251,6 +255,29 @@ export function createApp(options: CreateAppOptions) {
       await realtimeService.close();
       database.close();
     });
+
+    const primaryHost = options.config.primaryHost;
+
+    if (options.config.tls && primaryHost) {
+      configuredApp.addHook("onRequest", async (request, reply) => {
+        const requestHost = request.hostname;
+
+        if (
+          request.protocol !== "http" ||
+          !requestHost ||
+          normalizeHostname(requestHost) !== normalizeHostname(primaryHost)
+        ) {
+          return;
+        }
+
+        const port = options.config.httpsPort === 443 ? "" : `:${options.config.httpsPort}`;
+
+        await reply
+          .code(308)
+          .header("location", `https://${primaryHost}${port}${request.url}`)
+          .send();
+      });
+    }
 
     configuredApp.get("/api/status", async () => {
       const response: StatusResponse = {

@@ -125,7 +125,7 @@ class CueCommXIntercomService : Service() {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    val title = if (isTalking) "🔴 Live — $serverName" else serverName
+    val title = if (isTalking) "Live — $serverName" else serverName
     val bigText = buildBigText()
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -139,7 +139,7 @@ class CueCommXIntercomService : Service() {
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setCategory(NotificationCompat.CATEGORY_CALL)
       .addAction(
-        if (isTalking) android.R.drawable.ic_menu_close_clear_cancel
+        if (isTalking) R.drawable.ic_notification_mic_off
         else R.drawable.ic_notification_mic,
         if (isTalking) "Stop Talk" else "Talk",
         togglePi

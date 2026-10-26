@@ -26,7 +26,7 @@ export function SignalMeter({
         value={clampedValue}
       >
         <Progress.Indicator
-          className="h-full rounded-full bg-[linear-gradient(90deg,hsl(var(--primary))_0%,#10B981_55%,#F59E0B_100%)] transition-transform duration-200"
+          className="h-full rounded-full bg-[linear-gradient(90deg,hsl(var(--primary))_0%,hsl(var(--success))_55%,hsl(var(--warning))_100%)] transition-transform duration-200"
           style={{ transform: `translateX(-${100 - clampedValue}%)` }}
         />
       </Progress.Root>
