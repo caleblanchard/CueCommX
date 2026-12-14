@@ -2,16 +2,28 @@ import { describe, expect, it } from "vitest";
 
 import {
   ChannelChatModule,
-  type ChannelChatResult,
-  type ChannelChatStep,
+  type ChannelChatSession,
 } from "../src/realtime/channel-chat.js";
+import type {
+  OperatorSessionCoordinationResult,
+  OperatorSessionCoordinationStep,
+} from "../src/realtime/types.js";
+
+function buildSession(
+  sessionToken: string,
+  channelIds: string[],
+  userId: string = `user-${sessionToken}`,
+  username: string = sessionToken,
+): ChannelChatSession {
+  return { channelIds, sessionToken, userId, username };
+}
 
 function transportMessages(
-  result: ChannelChatResult,
+  result: OperatorSessionCoordinationResult,
   type: string,
 ): Array<{ payload?: unknown; sessionToken: string; type: string }> {
   return result.steps
-    .filter((step): step is Extract<ChannelChatStep, { adapter: "transport"; kind: "send" }> =>
+    .filter((step): step is Extract<OperatorSessionCoordinationStep, { adapter: "transport"; kind: "send" }> =>
       step.adapter === "transport" && step.kind === "send" && step.message.type === type
     )
     .map((step) => ({
@@ -24,31 +36,18 @@ function transportMessages(
 describe("ChannelChatModule", () => {
   it("broadcasts chat messages to sessions with channel access and records an audit step", () => {
     const chat = new ChannelChatModule();
-
-    chat.syncSession("sess-1", {
-      channelIds: ["ch-production"],
-      userId: "user-1",
-      username: "Director",
-    });
-    chat.syncSession("sess-2", {
-      channelIds: ["ch-production", "ch-audio"],
-      userId: "user-2",
-      username: "Camera 1",
-    });
-    chat.syncSession("sess-3", {
-      channelIds: ["ch-stage"],
-      userId: "user-3",
-      username: "Lights",
-    });
+    const sessions = [
+      buildSession("sess-1", ["ch-production"], "user-1", "Director"),
+      buildSession("sess-2", ["ch-production", "ch-audio"], "user-2", "Camera 1"),
+      buildSession("sess-3", ["ch-stage"], "user-3", "Lights"),
+    ];
 
     const result = chat.command({
-      actorSessionToken: "sess-1",
+      actor: sessions[0]!,
       at: 1234,
-      command: {
-        type: "chat.send",
-        channelId: "ch-production",
-        text: "Stand by.",
-      },
+      channelId: "ch-production",
+      recipients: sessions,
+      text: "Stand by.",
     });
 
     expect(result.decision).toBe("accepted");
@@ -90,38 +89,27 @@ describe("ChannelChatModule", () => {
 
   it("returns chat history only for channels assigned to the session", () => {
     const chat = new ChannelChatModule();
-
-    chat.syncSession("sess-1", {
-      channelIds: ["ch-production"],
-      userId: "user-1",
-      username: "Director",
-    });
-    chat.syncSession("sess-2", {
-      channelIds: ["ch-production", "ch-stage"],
-      userId: "user-2",
-      username: "Camera 1",
-    });
+    const sessions = [
+      buildSession("sess-1", ["ch-production"], "user-1", "Director"),
+      buildSession("sess-2", ["ch-production", "ch-stage"], "user-2", "Camera 1"),
+    ];
 
     chat.command({
-      actorSessionToken: "sess-1",
+      actor: sessions[0]!,
       at: 100,
-      command: {
-        type: "chat.send",
-        channelId: "ch-production",
-        text: "Ready.",
-      },
+      channelId: "ch-production",
+      recipients: sessions,
+      text: "Ready.",
     });
     chat.command({
-      actorSessionToken: "sess-2",
+      actor: sessions[1]!,
       at: 200,
-      command: {
-        type: "chat.send",
-        channelId: "ch-stage",
-        text: "On deck.",
-      },
+      channelId: "ch-stage",
+      recipients: sessions,
+      text: "On deck.",
     });
 
-    expect(chat.bootstrap("sess-1")).toEqual([
+    expect(chat.bootstrap(sessions[0]!)).toEqual([
       {
         adapter: "transport",
         kind: "send",
@@ -140,7 +128,7 @@ describe("ChannelChatModule", () => {
         },
       },
     ]);
-    expect(chat.bootstrap("sess-2")).toEqual(
+    expect(chat.bootstrap(sessions[1]!)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           sessionToken: "sess-2",
@@ -162,21 +150,14 @@ describe("ChannelChatModule", () => {
 
   it("rejects unauthorized channel chat and prunes old history", () => {
     const chat = new ChannelChatModule({ maxMessagesPerChannel: 2 });
-
-    chat.syncSession("sess-1", {
-      channelIds: ["ch-production"],
-      userId: "user-1",
-      username: "Director",
-    });
+    const actor = buildSession("sess-1", ["ch-production"], "user-1", "Director");
 
     const forbidden = chat.command({
-      actorSessionToken: "sess-1",
+      actor,
       at: 100,
-      command: {
-        type: "chat.send",
-        channelId: "ch-stage",
-        text: "No access.",
-      },
+      channelId: "ch-stage",
+      recipients: [actor],
+      text: "No access.",
     });
 
     expect(forbidden).toMatchObject({
@@ -196,23 +177,11 @@ describe("ChannelChatModule", () => {
       },
     ]);
 
-    chat.command({
-      actorSessionToken: "sess-1",
-      at: 101,
-      command: { type: "chat.send", channelId: "ch-production", text: "One" },
-    });
-    chat.command({
-      actorSessionToken: "sess-1",
-      at: 102,
-      command: { type: "chat.send", channelId: "ch-production", text: "Two" },
-    });
-    chat.command({
-      actorSessionToken: "sess-1",
-      at: 103,
-      command: { type: "chat.send", channelId: "ch-production", text: "Three" },
-    });
+    chat.command({ actor, at: 101, channelId: "ch-production", recipients: [actor], text: "One" });
+    chat.command({ actor, at: 102, channelId: "ch-production", recipients: [actor], text: "Two" });
+    chat.command({ actor, at: 103, channelId: "ch-production", recipients: [actor], text: "Three" });
 
-    const [history] = chat.bootstrap("sess-1");
+    const [history] = chat.bootstrap(actor);
     expect(history).toMatchObject({
       sessionToken: "sess-1",
       message: {

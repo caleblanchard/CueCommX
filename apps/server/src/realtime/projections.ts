@@ -99,7 +99,6 @@ export function buildStreamDeckPublicState(
   state: OperatorSessionProjectionSnapshot,
 ): StreamDeckPublicState {
   const channels = database.listChannels();
-  const channelNameById = new Map(channels.map((channel) => [channel.id, channel.name]));
   const usersMap = new Map<string, StreamDeckUserState>();
 
   for (const session of state.sessions) {
@@ -124,7 +123,7 @@ export function buildStreamDeckPublicState(
     return {
       active: talkers.length > 0,
       id: channel.id,
-      name: channelNameById.get(channel.id) ?? channel.id,
+      name: channel.name,
       talkers,
     };
   });

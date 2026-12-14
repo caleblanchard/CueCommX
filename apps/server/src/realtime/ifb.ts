@@ -13,10 +13,6 @@ export class IFBFeature {
 
   constructor(private readonly context: FeatureContext) {}
 
-  snapshot(): IFBState | null {
-    return this.state ? { ...this.state } : null;
-  }
-
   peerSessionTokenFor(sessionToken: string): string | undefined {
     return this.state?.targetSessionToken === sessionToken ? this.state.directorSessionToken : undefined;
   }
@@ -43,11 +39,7 @@ export class IFBFeature {
     return this.context.accept((steps) => {
       this.state = {
         directorSessionToken: session.sessionToken,
-        directorUserId: session.user.id,
-        directorUsername: session.user.username,
-        duckLevel: DEFAULT_IFB_DUCK_LEVEL,
         targetSessionToken: target.sessionToken,
-        targetUserId,
       };
 
       steps.push({

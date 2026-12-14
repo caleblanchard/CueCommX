@@ -35,7 +35,6 @@ export type MediaReason =
   | "ifb"
   | "listen"
   | "refresh"
-  | "session-attach"
   | "talk"
   | "unlatch";
 
@@ -78,26 +77,22 @@ export interface DirectCall {
 
 export interface IFBState {
   directorSessionToken: string;
-  directorUserId: string;
-  directorUsername: string;
-  duckLevel: number;
   targetSessionToken: string;
-  targetUserId: string;
 }
 
 export type TransportStep =
   | { adapter: "transport"; kind: "disconnect"; code: number; reason: string; sessionToken: string }
   | { adapter: "transport"; kind: "send"; message: ServerSignalingMessage; sessionToken: string };
 
-export type DirectoryStep = {
-  adapter: "directory";
-  kind: "sync";
+export type TransportSendStep = Extract<TransportStep, { kind: "send" }>;
+
+export interface OperatorSessionSummary {
   channelIds: string[];
   role: UserRole;
   sessionToken: string;
   userId: string;
   username: string;
-};
+}
 
 export type MediaRoutingStep =
   | { adapter: "media-routing"; kind: "reconcile"; reason: MediaReason; sessionToken: string }
@@ -139,7 +134,6 @@ export type TimerStep =
 
 export type OperatorSessionCoordinationStep =
   | AuditStep
-  | DirectoryStep
   | MediaRoutingStep
   | OscStep
   | ProjectionStep
@@ -188,9 +182,8 @@ export type OperatorSessionAdminCommand =
   | { channelId: string; type: "unlatch-channel" };
 
 export interface OperatorSessionProjectionSnapshot {
-  allPage: { sessionToken: string; userId: string; username: string } | null;
+  allPage: { userId: string; username: string } | null;
   directCalls: DirectCall[];
-  ifb: IFBState | null;
   sessions: CoordinationSession[];
 }
 

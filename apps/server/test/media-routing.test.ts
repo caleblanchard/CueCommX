@@ -5,18 +5,21 @@ import type {
   RealtimeMediaService,
   TargetedServerMessage,
 } from "../src/media/service.js";
-import {
-  MediaRoutingModule,
-  type MediaRoutingResult,
-} from "../src/realtime/media-routing.js";
-import type { OperatorSessionMediaRoutingContext } from "../src/realtime/types.js";
+import { MediaRoutingModule } from "../src/realtime/media-routing.js";
+import type {
+  OperatorSessionCoordinationResult,
+  OperatorSessionCoordinationStep,
+  OperatorSessionMediaRoutingContext,
+} from "../src/realtime/types.js";
 
 function transportMessages(
-  result: MediaRoutingResult,
+  result: OperatorSessionCoordinationResult,
   type: string,
 ): Array<{ payload?: unknown; sessionToken: string; type: string }> {
   return result.steps
-    .filter((step) => step.message.type === type)
+    .filter((step): step is Extract<OperatorSessionCoordinationStep, { adapter: "transport"; kind: "send" }> =>
+      step.adapter === "transport" && step.kind === "send" && step.message.type === type
+    )
     .map((step) => ({
       payload: step.message.payload,
       sessionToken: step.sessionToken,

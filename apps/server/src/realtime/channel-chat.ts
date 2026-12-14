@@ -1,49 +1,27 @@
 import { randomUUID } from "node:crypto";
 
-import type {
-  ChatMessagePayload,
-  ServerSignalingMessage,
-} from "@cuecommx/protocol";
+import type { ChatMessagePayload } from "@cuecommx/protocol";
 
 import { buildSignalError } from "./signal-error.js";
-import type { RejectionCode } from "./types.js";
+import type {
+  OperatorSessionCoordinationResult,
+  OperatorSessionCoordinationStep,
+  OperatorSessionSummary,
+  RejectionCode,
+  TransportSendStep,
+} from "./types.js";
 
-export interface ChannelChatParticipant {
-  channelIds: string[];
-  userId: string;
-  username: string;
-}
-
-type ChannelChatTransportStep = {
-  adapter: "transport";
-  kind: "send";
-  message: ServerSignalingMessage;
-  sessionToken: string;
-};
-
-type ChannelChatAuditStep = {
-  adapter: "audit";
-  channelId: string;
-  eventType: "chat:message";
-  userId: string;
-  username: string;
-};
-
-export type ChannelChatStep = ChannelChatAuditStep | ChannelChatTransportStep;
-
-export interface ChannelChatResult {
-  decision: "accepted" | "noop" | "rejected";
-  rejection?: {
-    code: RejectionCode;
-    message: string;
-  };
-  steps: readonly ChannelChatStep[];
-}
+export type ChannelChatSession = Pick<
+  OperatorSessionSummary,
+  "channelIds" | "sessionToken" | "userId" | "username"
+>;
 
 export interface ChannelChatCommand {
+  actor: ChannelChatSession;
+  at: number;
   channelId: string;
+  recipients: readonly ChannelChatSession[];
   text: string;
-  type: "chat.send";
 }
 
 export interface ChannelChatModuleOptions {
@@ -51,13 +29,6 @@ export interface ChannelChatModuleOptions {
 }
 
 const DEFAULT_MAX_MESSAGES_PER_CHANNEL = 100;
-
-function cloneParticipant(participant: ChannelChatParticipant): ChannelChatParticipant {
-  return {
-    ...participant,
-    channelIds: [...participant.channelIds],
-  };
-}
 
 function cloneMessage(message: ChatMessagePayload): ChatMessagePayload {
   return { ...message };
@@ -68,20 +39,12 @@ export class ChannelChatModule {
 
   private readonly maxMessagesPerChannel: number;
 
-  private readonly participants = new Map<string, ChannelChatParticipant>();
-
   constructor(options: ChannelChatModuleOptions = {}) {
     this.maxMessagesPerChannel = options.maxMessagesPerChannel ?? DEFAULT_MAX_MESSAGES_PER_CHANNEL;
   }
 
-  bootstrap(sessionToken: string): readonly ChannelChatTransportStep[] {
-    const participant = this.participants.get(sessionToken);
-
-    if (!participant) {
-      return [];
-    }
-
-    return participant.channelIds.flatMap((channelId) => {
+  bootstrap(participant: ChannelChatSession): TransportSendStep[] {
+    return participant.channelIds.flatMap((channelId): TransportSendStep[] => {
       const messages = this.messagesByChannel.get(channelId);
 
       if (!messages || messages.length === 0) {
@@ -89,9 +52,9 @@ export class ChannelChatModule {
       }
 
       return [{
-        adapter: "transport" as const,
-        kind: "send" as const,
-        sessionToken,
+        adapter: "transport",
+        kind: "send",
+        sessionToken: participant.sessionToken,
         message: {
           type: "chat:history",
           payload: {
@@ -103,51 +66,45 @@ export class ChannelChatModule {
     });
   }
 
-  command(input: {
-    actorSessionToken: string;
-    at: number;
-    command: ChannelChatCommand;
-  }): ChannelChatResult {
-    const participant = this.participants.get(input.actorSessionToken);
-
-    if (!participant) {
-      return this.reject("unauthorized", "Authenticate the realtime session first.", input.actorSessionToken);
-    }
-
-    if (!participant.channelIds.includes(input.command.channelId)) {
-      return this.reject("forbidden", "You do not have access to this channel.", input.actorSessionToken);
+  command(command: ChannelChatCommand): OperatorSessionCoordinationResult {
+    if (!command.actor.channelIds.includes(command.channelId)) {
+      return this.reject(
+        "forbidden",
+        "You do not have access to this channel.",
+        command.actor.sessionToken,
+      );
     }
 
     const chatMessage: ChatMessagePayload = {
-      channelId: input.command.channelId,
+      channelId: command.channelId,
       id: randomUUID(),
       messageType: "text",
-      text: input.command.text,
-      timestamp: input.at,
-      userId: participant.userId,
-      username: participant.username,
+      text: command.text,
+      timestamp: command.at,
+      userId: command.actor.userId,
+      username: command.actor.username,
     };
 
-    const messages = this.messagesByChannel.get(input.command.channelId) ?? [];
+    const messages = this.messagesByChannel.get(command.channelId) ?? [];
     messages.push(chatMessage);
 
     if (messages.length > this.maxMessagesPerChannel) {
       messages.splice(0, messages.length - this.maxMessagesPerChannel);
     }
 
-    this.messagesByChannel.set(input.command.channelId, messages);
+    this.messagesByChannel.set(command.channelId, messages);
 
-    const steps: ChannelChatStep[] = [];
+    const steps: OperatorSessionCoordinationStep[] = [];
 
-    for (const [sessionToken, current] of this.participants.entries()) {
-      if (!current.channelIds.includes(input.command.channelId)) {
+    for (const recipient of command.recipients) {
+      if (!recipient.channelIds.includes(command.channelId)) {
         continue;
       }
 
       steps.push({
         adapter: "transport",
         kind: "send",
-        sessionToken,
+        sessionToken: recipient.sessionToken,
         message: {
           type: "chat:message",
           payload: cloneMessage(chatMessage),
@@ -157,10 +114,10 @@ export class ChannelChatModule {
 
     steps.push({
       adapter: "audit",
-      channelId: input.command.channelId,
+      channelId: command.channelId,
       eventType: "chat:message",
-      userId: participant.userId,
-      username: participant.username,
+      userId: command.actor.userId,
+      username: command.actor.username,
     });
 
     return {
@@ -169,34 +126,20 @@ export class ChannelChatModule {
     };
   }
 
-  removeSession(sessionToken: string): void {
-    this.participants.delete(sessionToken);
-  }
-
-  syncSession(sessionToken: string, participant: ChannelChatParticipant): void {
-    this.participants.set(sessionToken, cloneParticipant(participant));
-  }
-
   private reject(
     code: RejectionCode,
     message: string,
-    sessionToken?: string,
-  ): ChannelChatResult {
-    const steps: ChannelChatStep[] = [];
-
-    if (sessionToken) {
-      steps.push({
+    sessionToken: string,
+  ): OperatorSessionCoordinationResult {
+    return {
+      decision: "rejected",
+      rejection: { code, message },
+      steps: [{
         adapter: "transport",
         kind: "send",
         sessionToken,
         message: buildSignalError(code, message),
-      });
-    }
-
-    return {
-      decision: "rejected",
-      rejection: { code, message },
-      steps,
+      }],
     };
   }
 }

@@ -1,5 +1,3 @@
-import type { ServerSignalingMessage } from "@cuecommx/protocol";
-
 import type {
   MediaRequestMessage,
   RealtimeMediaService,
@@ -7,29 +5,15 @@ import type {
 } from "../media/service.js";
 
 import type {
+  OperatorSessionCoordinationResult,
   OperatorSessionCoordinationStep,
   OperatorSessionMediaRoutingContext,
   RejectionCode,
+  TransportSendStep,
 } from "./types.js";
 import { buildSignalError } from "./signal-error.js";
 
 type MediaRoutingCoordinationStep = Extract<OperatorSessionCoordinationStep, { adapter: "media-routing" }>;
-
-type MediaRoutingTransportStep = {
-  adapter: "transport";
-  kind: "send";
-  message: ServerSignalingMessage;
-  sessionToken: string;
-};
-
-export interface MediaRoutingResult {
-  decision: "accepted" | "noop" | "rejected";
-  rejection?: {
-    code: RejectionCode;
-    message: string;
-  };
-  steps: readonly MediaRoutingTransportStep[];
-}
 
 export interface MediaRoutingModuleOptions {
   mediaService?: RealtimeMediaService;
@@ -45,7 +29,7 @@ export class MediaRoutingModule {
   async applyCoordinationStep(
     step: MediaRoutingCoordinationStep,
     readSession: (sessionToken: string) => OperatorSessionMediaRoutingContext | undefined,
-  ): Promise<MediaRoutingResult> {
+  ): Promise<OperatorSessionCoordinationResult> {
     if (!this.mediaService) {
       return this.noop();
     }
@@ -85,7 +69,7 @@ export class MediaRoutingModule {
       sessionToken: string;
     },
     readSession: (sessionToken: string) => OperatorSessionMediaRoutingContext | undefined,
-  ): Promise<MediaRoutingResult> {
+  ): Promise<OperatorSessionCoordinationResult> {
     const session = readSession(input.sessionToken);
 
     if (!session) {
@@ -110,19 +94,19 @@ export class MediaRoutingModule {
     }
   }
 
-  private accept(messages: readonly TargetedServerMessage[]): MediaRoutingResult {
+  private accept(messages: readonly TargetedServerMessage[]): OperatorSessionCoordinationResult {
     return {
       decision: "accepted",
-      steps: messages.map((entry) => ({
-        adapter: "transport" as const,
-        kind: "send" as const,
+      steps: messages.map((entry): TransportSendStep => ({
+        adapter: "transport",
+        kind: "send",
         message: entry.message,
         sessionToken: entry.sessionToken,
       })),
     };
   }
 
-  private noop(): MediaRoutingResult {
+  private noop(): OperatorSessionCoordinationResult {
     return {
       decision: "noop",
       steps: [],
@@ -134,7 +118,7 @@ export class MediaRoutingModule {
     message: string,
     sessionToken: string,
     requestId?: string,
-  ): MediaRoutingResult {
+  ): OperatorSessionCoordinationResult {
     return {
       decision: "rejected",
       rejection: { code, message },

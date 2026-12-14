@@ -45,31 +45,11 @@ export class DirectCallFeature {
     const target = this.context.findSessionByUserId(targetUserId);
 
     if (!target) {
-      return this.context.accept((steps) => {
-        steps.push({
-          adapter: "transport",
-          kind: "send",
-          sessionToken: session.sessionToken,
-          message: {
-            type: "direct:ended",
-            payload: { callId: "", reason: "unavailable" },
-          },
-        });
-      });
+      return this.notifyUnavailable(session, "unavailable");
     }
 
     if (this.forSession(target.sessionToken)) {
-      return this.context.accept((steps) => {
-        steps.push({
-          adapter: "transport",
-          kind: "send",
-          sessionToken: session.sessionToken,
-          message: {
-            type: "direct:ended",
-            payload: { callId: "", reason: "busy" },
-          },
-        });
-      });
+      return this.notifyUnavailable(session, "busy");
     }
 
     return this.context.accept((steps) => {
@@ -215,6 +195,23 @@ export class DirectCallFeature {
     if (call) {
       this.endCall(call.callId, "ended", steps);
     }
+  }
+
+  private notifyUnavailable(
+    session: CoordinationSession,
+    reason: "busy" | "unavailable",
+  ): OperatorSessionCoordinationResult {
+    return this.context.accept((steps) => {
+      steps.push({
+        adapter: "transport",
+        kind: "send",
+        sessionToken: session.sessionToken,
+        message: {
+          type: "direct:ended",
+          payload: { callId: "", reason },
+        },
+      });
+    });
   }
 
   private endCall(

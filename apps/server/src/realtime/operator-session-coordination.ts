@@ -4,11 +4,11 @@ import { AllPageFeature } from "./all-page.js";
 import { CloseCodes } from "./close-codes.js";
 import { DirectCallFeature } from "./direct-call.js";
 import { IFBFeature } from "./ifb.js";
+import { SignalFeature } from "./signal.js";
 import { buildSignalError } from "./signal-error.js";
 import { sortIds } from "./arrays.js";
 import { StepBuilder } from "./steps.js";
 import type {
-  ActiveSignal,
   CoordinationSession,
   FeatureContext,
   MediaReason,
@@ -20,12 +20,11 @@ import type {
   OperatorSessionLifecycleChange,
   OperatorSessionMediaRoutingContext,
   OperatorSessionProjectionSnapshot,
+  OperatorSessionSummary,
   RejectionCode,
 } from "./types.js";
 
 export class OperatorSessionCoordination {
-  private readonly activeSignals = new Map<string, ActiveSignal>();
-
   private readonly allPage: AllPageFeature;
 
   private readonly directCalls: DirectCallFeature;
@@ -36,7 +35,7 @@ export class OperatorSessionCoordination {
 
   private readonly retainedOperatorStates = new Map<string, OperatorState>();
 
-  private signalSequence = 0;
+  private readonly signals: SignalFeature;
 
   constructor(private readonly options: OperatorSessionCoordinationOptions) {
     const context: FeatureContext = {
@@ -54,6 +53,7 @@ export class OperatorSessionCoordination {
     this.allPage = new AllPageFeature(context);
     this.directCalls = new DirectCallFeature(context);
     this.ifb = new IFBFeature(context);
+    this.signals = new SignalFeature(context);
   }
 
   admin(input: {
@@ -111,9 +111,9 @@ export class OperatorSessionCoordination {
       case "all-page.stop":
         return this.allPage.stop(session);
       case "signal.send":
-        return this.handleSignalSend(session, input.command);
+        return this.signals.send(session, input.command);
       case "signal.ack":
-        return this.handleSignalAcknowledge(input.command.signalId);
+        return this.signals.acknowledge(input.command.signalId);
       case "direct-call.request":
         return this.directCalls.request(session, input.command.targetUserId);
       case "direct-call.accept":
@@ -147,9 +147,17 @@ export class OperatorSessionCoordination {
     return {
       allPage: this.allPage.snapshot(),
       directCalls: this.directCalls.snapshot(),
-      ifb: this.ifb.snapshot(),
       sessions: [...this.sessions.values()].map((session) => this.toProjectionSession(session)),
     };
+  }
+
+  readSessionSummaries(): OperatorSessionSummary[] {
+    return [...this.sessions.values()].map((session) => this.toSessionSummary(session));
+  }
+
+  readSessionSummary(sessionToken: string): OperatorSessionSummary | undefined {
+    const session = this.sessions.get(sessionToken);
+    return session ? this.toSessionSummary(session) : undefined;
   }
 
   lifecycle(input: {
@@ -166,7 +174,7 @@ export class OperatorSessionCoordination {
       case "all.refresh":
         return this.refreshAllSessions();
       case "signal.expire":
-        return this.expireSignal(input.change.signalId);
+        return this.signals.expire(input.change.signalId);
       case "direct-call.timeout":
         return this.directCalls.timeout(input.change.callId);
     }
@@ -179,18 +187,6 @@ export class OperatorSessionCoordination {
       decision: "accepted",
       steps: steps.steps,
     };
-  }
-
-  private appendDirectorySync(steps: StepBuilder, session: CoordinationSession): void {
-    steps.push({
-      adapter: "directory",
-      kind: "sync",
-      channelIds: session.channels.map((channel) => channel.id),
-      role: session.user.role,
-      sessionToken: session.sessionToken,
-      userId: session.user.id,
-      username: session.user.username,
-    });
   }
 
   private appendMediaRefresh(steps: StepBuilder, sessionToken: string, reason: MediaReason): void {
@@ -431,7 +427,6 @@ export class OperatorSessionCoordination {
 
       return this.accept((steps) => {
         this.appendSessionReady(steps, sessionToken);
-        this.appendDirectorySync(steps, existing);
       });
     }
 
@@ -472,7 +467,6 @@ export class OperatorSessionCoordination {
 
     return this.accept((steps) => {
       this.appendSessionReady(steps, sessionToken);
-      this.appendDirectorySync(steps, record);
       steps.push({
         adapter: "media-routing",
         kind: "register",
@@ -535,6 +529,16 @@ export class OperatorSessionCoordination {
     };
   }
 
+  private toSessionSummary(session: CoordinationSession): OperatorSessionSummary {
+    return {
+      channelIds: session.channels.map((channel) => channel.id),
+      role: session.user.role,
+      sessionToken: session.sessionToken,
+      userId: session.user.id,
+      username: session.user.username,
+    };
+  }
+
   private toProjectionSession(session: CoordinationSession): CoordinationSession {
     return {
       channels: [...session.channels],
@@ -545,34 +549,6 @@ export class OperatorSessionCoordination {
       state: this.cloneOperatorState(session.state),
       user: this.cloneUser(session.user),
     };
-  }
-
-  private clearSignal(signalId: string, steps: StepBuilder): void {
-    const signal = this.activeSignals.get(signalId);
-
-    if (!signal) {
-      return;
-    }
-
-    this.activeSignals.delete(signalId);
-    steps.push({
-      adapter: "timer",
-      key: signalId,
-      kind: "cancel",
-      timerType: "signal-expire",
-    });
-
-    for (const session of this.sessions.values()) {
-      steps.push({
-        adapter: "transport",
-        kind: "send",
-        sessionToken: session.sessionToken,
-        message: {
-          type: "signal:cleared",
-          payload: { signalId },
-        },
-      });
-    }
   }
 
   private detachSession(
@@ -589,12 +565,7 @@ export class OperatorSessionCoordination {
       this.allPage.detach(sessionToken, steps);
       this.directCalls.endForSession(sessionToken, steps);
       this.ifb.endForSession(sessionToken, steps);
-
-      for (const signal of [...this.activeSignals.values()]) {
-        if (signal.targetUserId === session.user.id || signal.fromUserId === session.user.id) {
-          this.clearSignal(signal.signalId, steps);
-        }
-      }
+      this.signals.detachForSession(session, steps);
 
       steps.push({
         adapter: "audit",
@@ -627,16 +598,6 @@ export class OperatorSessionCoordination {
       this.sessions.delete(sessionToken);
       this.appendOnlinePresence(steps);
       this.refreshProjections(steps);
-    });
-  }
-
-  private expireSignal(signalId: string): OperatorSessionCoordinationResult {
-    if (!this.activeSignals.has(signalId)) {
-      return this.noop();
-    }
-
-    return this.accept((steps) => {
-      this.clearSignal(signalId, steps);
     });
   }
 
@@ -674,97 +635,6 @@ export class OperatorSessionCoordination {
       }
 
       this.refreshProjections(steps);
-    });
-  }
-
-  private handleSignalAcknowledge(signalId: string): OperatorSessionCoordinationResult {
-    if (!this.activeSignals.has(signalId)) {
-      return this.noop();
-    }
-
-    return this.accept((steps) => {
-      this.clearSignal(signalId, steps);
-    });
-  }
-
-  private handleSignalSend(
-    session: CoordinationSession,
-    command: Extract<OperatorSessionCommand, { type: "signal.send" }>,
-  ): OperatorSessionCoordinationResult {
-    if (!command.targetChannelId && !command.targetUserId) {
-      return this.reject("invalid-message", "Signal must target a channel or user.", session.sessionToken);
-    }
-
-    if (command.targetChannelId) {
-      const permission = session.user.channelPermissions.find(
-        (entry) => entry.channelId === command.targetChannelId,
-      );
-
-      if (!permission?.canTalk && session.user.role !== "admin" && session.user.role !== "operator") {
-        return this.reject("forbidden", "Cannot send signal to that channel.", session.sessionToken);
-      }
-    }
-
-    if (command.targetUserId && session.user.role !== "admin" && session.user.role !== "operator") {
-      return this.reject("forbidden", "Only admins and operators can signal specific users.", session.sessionToken);
-    }
-
-    return this.accept((steps) => {
-      this.signalSequence += 1;
-      const signalId = `sig-${this.signalSequence}-${Date.now()}`;
-
-      this.activeSignals.set(signalId, {
-        fromUserId: session.user.id,
-        fromUsername: session.user.username,
-        signalId,
-        signalType: command.signalType,
-        targetChannelId: command.targetChannelId,
-        targetUserId: command.targetUserId,
-      });
-
-      steps.push({
-        adapter: "timer",
-        delayMs: 30_000,
-        key: signalId,
-        kind: "schedule",
-        timerType: "signal-expire",
-      });
-
-      for (const current of this.sessions.values()) {
-        if (current.user.id === session.user.id) {
-          continue;
-        }
-
-        if (command.targetUserId) {
-          if (current.user.id !== command.targetUserId) {
-            continue;
-          }
-        } else if (command.targetChannelId) {
-          const hasPermission = current.user.channelPermissions.some(
-            (permission) => permission.channelId === command.targetChannelId && permission.canListen,
-          );
-
-          if (!hasPermission) {
-            continue;
-          }
-        }
-
-        steps.push({
-          adapter: "transport",
-          kind: "send",
-          sessionToken: current.sessionToken,
-          message: {
-            type: "signal:incoming",
-            payload: {
-              signalId,
-              signalType: command.signalType,
-              fromUserId: session.user.id,
-              fromUsername: session.user.username,
-              targetChannelId: command.targetChannelId,
-            },
-          },
-        });
-      }
     });
   }
 
@@ -845,7 +715,6 @@ export class OperatorSessionCoordination {
     current.state = this.buildOperatorState(user, current.state);
 
     this.appendSessionReady(steps, sessionToken);
-    this.appendDirectorySync(steps, current);
     this.appendMediaRefresh(steps, sessionToken, "refresh");
     this.refreshProjections(steps);
   }

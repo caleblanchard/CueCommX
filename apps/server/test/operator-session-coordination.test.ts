@@ -38,15 +38,6 @@ function mediaSteps(
   );
 }
 
-function directorySteps(
-  result: OperatorSessionCoordinationResult,
-): Array<Extract<OperatorSessionCoordinationStep, { adapter: "directory" }>> {
-  return result.steps.filter(
-    (step): step is Extract<OperatorSessionCoordinationStep, { adapter: "directory" }> =>
-      step.adapter === "directory",
-  );
-}
-
 function projectionSession(
   coordinator: OperatorSessionCoordination,
   sessionToken: string,
@@ -158,18 +149,17 @@ describe("OperatorSessionCoordination", () => {
       },
     ]);
 
-    const [directory] = directorySteps(result);
-    expect(directory).toMatchObject({
-      kind: "sync",
+    const summary = coordinator.readSessionSummary(sessionToken);
+    expect(summary).toMatchObject({
       role: "operator",
       sessionToken,
       userId: operatorId,
       username: "Director",
     });
-    expect([...directory.channelIds].sort()).toEqual(["ch-audio", "ch-production"]);
+    expect([...(summary?.channelIds ?? [])].sort()).toEqual(["ch-audio", "ch-production"]);
   });
 
-  it("re-emits the directory step with current channels when sessions refresh", () => {
+  it("exposes refreshed channel assignments through session summaries", () => {
     const operatorId = database.createUser({
       username: "Director",
       role: "operator",
@@ -187,20 +177,19 @@ describe("OperatorSessionCoordination", () => {
       { channelId: "ch-audio", canTalk: false, canListen: true },
     ]);
 
-    const result = coordinator.lifecycle({
+    coordinator.lifecycle({
       at: Date.now(),
       change: { type: "all.refresh" },
     });
 
-    const [directory] = directorySteps(result);
-    expect(directory).toMatchObject({
-      kind: "sync",
+    const summary = coordinator.readSessionSummary(sessionToken);
+    expect(summary).toMatchObject({
       role: "operator",
       sessionToken,
       userId: operatorId,
       username: "Director",
     });
-    expect([...directory.channelIds].sort()).toEqual(["ch-audio", "ch-production"]);
+    expect([...(summary?.channelIds ?? [])].sort()).toEqual(["ch-audio", "ch-production"]);
   });
 
   it("restores other operators when the all-page initiator disconnects", () => {

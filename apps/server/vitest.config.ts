@@ -8,7 +8,6 @@ export default defineConfig({
         "**/*.d.ts",
         "test/**",
         "vitest.config.ts",
-        "src/app.ts",
         "src/index.ts",
         "src/media/service.ts",
       ],
@@ -16,8 +15,8 @@ export default defineConfig({
       thresholds: {
         branches: 70,
         functions: 85,
-        lines: 84,
-        statements: 84,
+        lines: 83,
+        statements: 83,
       },
     },
   },

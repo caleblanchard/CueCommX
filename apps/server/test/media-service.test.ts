@@ -8,66 +8,8 @@ import { WebSocket } from "ws";
 
 import { SessionStore } from "../src/auth/session-store.js";
 import { createApp } from "../src/app.js";
-import type { CueCommXConfig } from "../src/config.js";
 import { DatabaseService } from "../src/db/database.js";
-
-function buildConfig(workingDirectory: string): CueCommXConfig {
-  return {
-    serverName: "Main Church",
-    host: "0.0.0.0",
-    port: 3000,
-    rtcMinPort: 40000,
-    rtcMaxPort: 41000,
-    announcedIp: undefined,
-    dataDir: workingDirectory,
-    dbFile: "cuecommx.db",
-    dbPath: join(workingDirectory, "cuecommx.db"),
-    maxUsers: 30,
-    maxChannels: 16,
-    logLevel: "info",
-  httpsPort: 3443,
-  };
-}
-
-function toWebSocketUrl(address: string): string {
-  return address.replace("http://", "ws://").replace(/\/$/, "");
-}
-
-async function waitForJsonMessage<T>(
-  socket: WebSocket,
-  type: string,
-  timeoutMs: number = 2_000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-
-  while (true) {
-    const remainingMs = deadline - Date.now();
-
-    if (remainingMs <= 0) {
-      throw new Error(`Timed out waiting for websocket message "${type}".`);
-    }
-
-    const payload = await new Promise<Buffer>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        socket.off("message", handleMessage);
-        reject(new Error(`Timed out waiting for websocket message "${type}".`));
-      }, remainingMs);
-
-      function handleMessage(data: Buffer): void {
-        clearTimeout(timer);
-        socket.off("message", handleMessage);
-        resolve(data);
-      }
-
-      socket.on("message", handleMessage);
-    });
-    const parsed = JSON.parse(payload.toString()) as { type: string };
-
-    if (parsed.type === type) {
-      return parsed as T;
-    }
-  }
-}
+import { buildTestConfig, toWebSocketUrl, waitForJsonMessage } from "./support/realtime.js";
 
 describe("CueCommX media websocket integration", () => {
   let database: DatabaseService;
@@ -103,7 +45,7 @@ describe("CueCommX media websocket integration", () => {
 
     const sessionToken = sessionStore.createSession(userId).token;
     const app = createApp({
-      config: buildConfig(workingDirectory),
+      config: buildTestConfig(workingDirectory),
       database,
       sessionStore,
     });
@@ -233,7 +175,7 @@ describe("CueCommX media websocket integration", () => {
 
     const sessionToken = sessionStore.createSession(userId).token;
     const app = createApp({
-      config: buildConfig(workingDirectory),
+      config: buildTestConfig(workingDirectory),
       database,
       sessionStore,
     });

@@ -677,7 +677,9 @@ export class CueCommXMediaService implements RealtimeMediaService {
     });
 
     worker.on("died", (error) => {
-      void this.handleWorkerDied(error);
+      void this.handleWorkerDied(error).catch((handlerError: unknown) => {
+        console.error("[CueCommX media] Failed to recover after worker death:", handlerError);
+      });
     });
 
     const router = await worker.createRouter({
@@ -697,7 +699,13 @@ export class CueCommXMediaService implements RealtimeMediaService {
     this.sessions.clear();
     this.router = undefined;
     this.worker = undefined;
-    await this.options.onWorkerDied?.(error);
+
+    try {
+      await this.options.onWorkerDied?.(error);
+    } catch (callbackError) {
+      console.error("[CueCommX media] Worker-death handler failed:", callbackError);
+    }
+
     this.readyPromise = this.initialize();
     await this.readyPromise;
   }

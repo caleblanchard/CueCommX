@@ -18,11 +18,9 @@ export class AllPageFeature {
 
   constructor(private readonly context: FeatureContext) {}
 
-  snapshot(): { sessionToken: string; userId: string; username: string } | null {
+  snapshot(): { userId: string; username: string } | null {
     const current = this.state;
-    return current
-      ? { sessionToken: current.sessionToken, userId: current.userId, username: current.username }
-      : null;
+    return current ? { userId: current.userId, username: current.username } : null;
   }
 
   blocksTalkFor(sessionToken: string): boolean {

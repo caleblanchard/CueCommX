@@ -11,7 +11,6 @@ import {
   type PreflightStatus,
   type ServerSignalingMessage,
   type TallySourceState,
-  type UserRole,
 } from "@cuecommx/protocol";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
@@ -22,7 +21,7 @@ import type { OscService } from "../osc/service.js";
 import type { RecordingService } from "../recording/service.js";
 import type { TallyService } from "../tally/service.js";
 
-import { ChannelChatModule, type ChannelChatResult } from "./channel-chat.js";
+import { ChannelChatModule } from "./channel-chat.js";
 import { CloseCodes } from "./close-codes.js";
 import {
   ConnectionRegistry,
@@ -33,15 +32,15 @@ import {
   type ConnectionRecord,
 } from "./connections.js";
 import { toCoordinationCommand } from "./commands.js";
-import { MediaRoutingModule, type MediaRoutingResult } from "./media-routing.js";
+import { MediaRoutingModule } from "./media-routing.js";
 import { OperatorSessionCoordination } from "./operator-session-coordination.js";
 import type {
-  OperatorSessionAdminCommand,
   OperatorSessionCoordinationResult,
   OperatorSessionCoordinationStep,
   OperatorSessionDetachReason,
   OperatorSessionLifecycleChange,
   RejectionCode,
+  TimerType,
 } from "./types.js";
 import {
   buildAdminDashboardSnapshot,
@@ -49,13 +48,6 @@ import {
   type StreamDeckPublicState,
 } from "./projections.js";
 import { buildSignalError } from "./signal-error.js";
-
-interface SessionDirectoryEntry {
-  channelIds: string[];
-  role: UserRole;
-  userId: string;
-  username: string;
-}
 
 export interface RealtimeServiceOptions {
   database: DatabaseService;
@@ -85,18 +77,14 @@ export class RealtimeService {
 
   private outcomeQueue: Promise<void> = Promise.resolve();
 
-  private readonly sessionDirectory = new Map<string, SessionDirectoryEntry>();
-
   private readonly path: string;
 
   private readonly server = new WebSocketServer({ noServer: true });
 
-  private readonly timers = {
-    directCallTimeout: new Map<string, ReturnType<typeof setTimeout>>(),
-    signalExpire: new Map<string, ReturnType<typeof setTimeout>>(),
+  private readonly timers: Record<TimerType, Map<string, ReturnType<typeof setTimeout>>> = {
+    "direct-call-timeout": new Map(),
+    "signal-expire": new Map(),
   };
-
-  private readonly kickedSessionTokens = new Set<string>();
 
   constructor(private readonly options: RealtimeServiceOptions) {
     this.coordination = new OperatorSessionCoordination({
@@ -124,7 +112,7 @@ export class RealtimeService {
 
   attach(server: HttpServer | HttpsServer): void {
     server.on("upgrade", this.handleUpgrade);
-    this.startHeartbeat();
+    this.connections.startHeartbeat();
   }
 
   async close(): Promise<void> {
@@ -207,7 +195,7 @@ export class RealtimeService {
         return false;
       }
 
-      return this.sessionDirectory.get(connection.sessionToken)?.userId === userId;
+      return this.coordination.readSessionSummary(connection.sessionToken)?.userId === userId;
     });
     await Promise.all(connections.map((connection) =>
       this.disconnectConnection(connection, reason, "revoked"),
@@ -260,25 +248,17 @@ export class RealtimeService {
   broadcastRecordingState(): void {
     const recordingService = this.options.recordingService;
     const activeChannelIds = recordingService?.getActiveChannelIds() ?? [];
-    const message: ServerSignalingMessage = {
+    this.broadcast({
       type: "recording:state",
       payload: { activeChannelIds },
-    };
-
-    for (const connection of this.connections.authenticated()) {
-      this.sendMessage(connection.socket, message);
-    }
+    });
   }
 
   broadcastTallyUpdate(sources: TallySourceState[]): void {
-    const message: ServerSignalingMessage = {
+    this.broadcast({
       type: "tally:update",
       payload: { sources },
-    };
-
-    for (const connection of this.connections.authenticated()) {
-      this.sendMessage(connection.socket, message);
-    }
+    });
   }
 
   private applyAuditStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "audit" }>): void {
@@ -349,6 +329,35 @@ export class RealtimeService {
     return operation;
   }
 
+  private applyStep(
+    step: OperatorSessionCoordinationStep,
+    authContext?: { sessionToken: string; socket: WebSocket },
+  ): void {
+    switch (step.adapter) {
+      case "transport":
+        this.applyTransportStep(step, authContext);
+        return;
+      case "audit":
+        this.applyAuditStep(step);
+        return;
+      case "osc":
+        this.applyOscStep(step);
+        return;
+      case "projection":
+        this.applyProjectionStep(step);
+        return;
+      case "recording":
+        this.applyRecordingStep(step);
+        return;
+      case "timer":
+        this.applyTimerStep(step);
+        return;
+      case "media-routing":
+        // Applied asynchronously by applyOutcomeSteps so media failures can close the session.
+        return;
+    }
+  }
+
   private async applyOutcomeSteps(
     result: OperatorSessionCoordinationResult,
     authContext?: { sessionToken: string; socket: WebSocket },
@@ -356,42 +365,25 @@ export class RealtimeService {
     let mediaFailure: { message: string; sessionToken: string } | undefined;
 
     for (const step of result.steps) {
-      switch (step.adapter) {
-        case "transport":
-          this.applyTransportStep(step, authContext);
-          break;
-        case "directory":
-          this.applyDirectoryStep(step);
-          break;
-        case "media-routing": {
-          const mediaResult = await this.mediaRouting.applyCoordinationStep(
-            step,
-            (sessionToken) => this.coordination.readMediaRoutingContext(sessionToken),
-          );
-          this.applyMediaRoutingResult(mediaResult);
-          if (mediaResult.rejection?.code === "media-error") {
-            mediaFailure = {
-              message: mediaResult.rejection.message,
-              sessionToken: step.sessionToken,
-            };
-          }
-          break;
-        }
-        case "projection":
-          this.applyProjectionStep(step);
-          break;
-        case "audit":
-          this.applyAuditStep(step);
-          break;
-        case "osc":
-          this.applyOscStep(step);
-          break;
-        case "recording":
-          this.applyRecordingStep(step);
-          break;
-        case "timer":
-          this.applyTimerStep(step);
-          break;
+      if (step.adapter !== "media-routing") {
+        this.applyStep(step, authContext);
+        continue;
+      }
+
+      const mediaResult = await this.mediaRouting.applyCoordinationStep(
+        step,
+        (sessionToken) => this.coordination.readMediaRoutingContext(sessionToken),
+      );
+
+      for (const mediaStep of mediaResult.steps) {
+        this.applyStep(mediaStep, authContext);
+      }
+
+      if (mediaResult.rejection?.code === "media-error") {
+        mediaFailure = {
+          message: mediaResult.rejection.message,
+          sessionToken: step.sessionToken,
+        };
       }
     }
 
@@ -401,25 +393,9 @@ export class RealtimeService {
   }
 
   private closeSessionForMediaFailure(sessionToken: string, message: string): void {
-    for (const socket of this.findSocketsForTransport(sessionToken)) {
+    for (const socket of this.connections.socketsForSession(sessionToken)) {
       socket.close(CloseCodes.mediaFailure, message.slice(0, 123));
     }
-  }
-
-  private applyDirectoryStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "directory" }>): void {
-    const entry = {
-      channelIds: step.channelIds,
-      role: step.role,
-      userId: step.userId,
-      username: step.username,
-    };
-
-    this.sessionDirectory.set(step.sessionToken, entry);
-    this.chat.syncSession(step.sessionToken, {
-      channelIds: entry.channelIds,
-      userId: entry.userId,
-      username: entry.username,
-    });
   }
 
   private applyProjectionStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "projection" }>): void {
@@ -432,23 +408,6 @@ export class RealtimeService {
       this.options.onStateChange?.();
     } catch {
       // never crash
-    }
-  }
-
-  private applyChatResult(result: ChannelChatResult): void {
-    for (const step of result.steps) {
-      if (step.adapter === "audit") {
-        this.applyAuditStep(step);
-        continue;
-      }
-
-      this.applyTransportStep(step);
-    }
-  }
-
-  private applyMediaRoutingResult(result: MediaRoutingResult): void {
-    for (const step of result.steps) {
-      this.applyTransportStep(step);
     }
   }
 
@@ -466,9 +425,7 @@ export class RealtimeService {
   }
 
   private applyTimerStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "timer" }>): void {
-    const timerMap = step.timerType === "direct-call-timeout"
-      ? this.timers.directCallTimeout
-      : this.timers.signalExpire;
+    const timerMap = this.timers[step.timerType];
 
     const existing = timerMap.get(step.key);
     if (existing) {
@@ -482,7 +439,9 @@ export class RealtimeService {
 
     const timer = setTimeout(() => {
       timerMap.delete(step.key);
-      void this.handleInternalLifecycle(step.timerType, step.key);
+      void this.handleInternalLifecycle(step.timerType, step.key).catch((error) => {
+        console.error("[Operator session] Failed to apply timer lifecycle:", error);
+      });
     }, step.delayMs);
 
     timerMap.set(step.key, timer);
@@ -492,37 +451,34 @@ export class RealtimeService {
     step: Extract<OperatorSessionCoordinationStep, { adapter: "transport" }>,
     authContext?: { sessionToken: string; socket: WebSocket },
   ): void {
+    const targetSockets = this.connections.socketsForSession(step.sessionToken, authContext);
+
     if (step.kind === "disconnect") {
-      if (this.sessionDirectory.has(step.sessionToken)) {
-        this.kickedSessionTokens.add(step.sessionToken);
-      }
-      this.chat.removeSession(step.sessionToken);
-      this.sessionDirectory.delete(step.sessionToken);
-      const targetSockets = this.findSocketsForTransport(step.sessionToken, authContext);
       for (const socket of targetSockets) {
+        const target = this.connections.get(socket);
+
+        if (target?.sessionToken) {
+          target.detachReason = "revoked";
+        }
+
         socket.close(step.code, step.reason);
       }
       return;
     }
 
-    const targetSockets = this.findSocketsForTransport(step.sessionToken, authContext);
     for (const socket of targetSockets) {
       this.sendMessage(socket, step.message);
     }
   }
 
-  private buildAdminDashboardSnapshot() {
-    return buildAdminDashboardSnapshot(this.options.database, this.coordination.readProjectionSnapshot());
-  }
-
   private broadcastAdminDashboard(): void {
     const message: ServerSignalingMessage = {
       type: "admin:dashboard",
-      payload: this.buildAdminDashboardSnapshot(),
+      payload: buildAdminDashboardSnapshot(this.options.database, this.coordination.readProjectionSnapshot()),
     };
 
     for (const connection of this.connections.authenticated()) {
-      const role = this.sessionDirectory.get(connection.sessionToken)?.role;
+      const role = this.coordination.readSessionSummary(connection.sessionToken)?.role;
 
       if (role !== "admin" && role !== "operator") {
         continue;
@@ -533,14 +489,13 @@ export class RealtimeService {
   }
 
   private clearAllTimers(): void {
-    for (const timer of this.timers.directCallTimeout.values()) {
-      clearTimeout(timer);
+    for (const timerMap of Object.values(this.timers)) {
+      for (const timer of timerMap.values()) {
+        clearTimeout(timer);
+      }
+
+      timerMap.clear();
     }
-    for (const timer of this.timers.signalExpire.values()) {
-      clearTimeout(timer);
-    }
-    this.timers.directCallTimeout.clear();
-    this.timers.signalExpire.clear();
   }
 
   private cleanupConnection(
@@ -570,11 +525,7 @@ export class RealtimeService {
       return "shutdown";
     }
 
-    if (connection.sessionToken && this.kickedSessionTokens.delete(connection.sessionToken)) {
-      return "revoked";
-    }
-
-    return "disconnect";
+    return connection.detachReason ?? "disconnect";
   }
 
   private async finishConnectionCleanup(
@@ -593,12 +544,9 @@ export class RealtimeService {
       return;
     }
 
-    if (this.findSocketBySessionToken(sessionToken)) {
+    if (this.connections.findSocketBySessionToken(sessionToken)) {
       return;
     }
-
-    this.chat.removeSession(sessionToken);
-    this.sessionDirectory.delete(sessionToken);
 
     try {
       await this.enqueueOutcome(() => this.coordination.lifecycle({
@@ -631,30 +579,16 @@ export class RealtimeService {
     }
   }
 
-  private findSocketBySessionToken(sessionToken: string): WebSocket | undefined {
-    return this.connections.findSocketBySessionToken(sessionToken);
-  }
-
-  private findSocketsForTransport(
-    sessionToken: string,
-    authContext?: { sessionToken: string; socket: WebSocket },
-  ): WebSocket[] {
-    return this.connections.socketsForSession(sessionToken, authContext);
-  }
-
   private handleConnection(socket: WebSocket, request?: IncomingMessage): void {
     const connection = this.connections.add(socket, parseRequestHost(request?.headers.host));
+    const handleSocketEnd = (): void => {
+      void this.cleanupConnection(socket).catch((error) => {
+        console.error("[Operator session] Failed to clean up socket:", error);
+      });
+    };
 
-    socket.on("close", () => {
-      void this.cleanupConnection(socket).catch((error) => {
-        console.error("[Operator session] Failed to clean up closed socket:", error);
-      });
-    });
-    socket.on("error", () => {
-      void this.cleanupConnection(socket).catch((error) => {
-        console.error("[Operator session] Failed to clean up errored socket:", error);
-      });
-    });
+    socket.on("close", handleSocketEnd);
+    socket.on("error", handleSocketEnd);
     socket.on("message", (payload: RawData) => {
       void this.handleMessage(connection, payload);
     });
@@ -678,7 +612,7 @@ export class RealtimeService {
     sessionToken: string,
     parsed: MediaRequestMessage,
   ): Promise<void> {
-    this.applyMediaRoutingResult(await this.mediaRouting.handleRequest(
+    await this.applyOutcomeSteps(await this.mediaRouting.handleRequest(
       {
         message: parsed,
         sessionToken,
@@ -702,7 +636,7 @@ export class RealtimeService {
       }
 
       if (parsed.type === "chat:send") {
-        this.handleChatSend(connection.sessionToken, parsed.payload);
+        await this.handleChatSend(connection.sessionToken, connection.socket, parsed.payload);
         return;
       }
 
@@ -733,21 +667,25 @@ export class RealtimeService {
     }
   }
 
-  private handleChatSend(
+  private async handleChatSend(
     sessionToken: string,
+    socket: WebSocket,
     payload: { channelId: string; text: string },
-  ): void {
-    this.applyChatResult(
-      this.chat.command({
-        actorSessionToken: sessionToken,
-        at: Date.now(),
-        command: {
-          type: "chat.send",
-          channelId: payload.channelId,
-          text: payload.text,
-        },
-      }),
-    );
+  ): Promise<void> {
+    const actor = this.coordination.readSessionSummary(sessionToken);
+
+    if (!actor) {
+      this.sendSignalError(socket, "unauthorized", "Authenticate the realtime session first.");
+      return;
+    }
+
+    await this.enqueueOutcome(() => this.chat.command({
+      actor,
+      at: Date.now(),
+      channelId: payload.channelId,
+      recipients: this.coordination.readSessionSummaries(),
+      text: payload.text,
+    }));
   }
 
   private readonly handleUpgrade = (
@@ -828,7 +766,7 @@ export class RealtimeService {
     }
 
     this.sendChatHistory(sessionToken, connection.socket);
-    this.sendBootstrapState(sessionToken, connection.socket);
+    this.sendBootstrapState(connection.socket);
   }
 
   private isConnectionActive(connection: ConnectionRecord): boolean {
@@ -850,7 +788,7 @@ export class RealtimeService {
     );
   }
 
-  private sendBootstrapState(sessionToken: string, socket: WebSocket): void {
+  private sendBootstrapState(socket: WebSocket): void {
     const tallySources = this.options.tallyService?.getSources() ?? [];
     if (tallySources.length > 0) {
       this.sendMessage(socket, {
@@ -880,11 +818,13 @@ export class RealtimeService {
   }
 
   private sendChatHistory(sessionToken: string, socket: WebSocket): void {
-    for (const step of this.chat.bootstrap(sessionToken)) {
-      if (step.sessionToken !== sessionToken) {
-        continue;
-      }
+    const participant = this.coordination.readSessionSummary(sessionToken);
 
+    if (!participant) {
+      return;
+    }
+
+    for (const step of this.chat.bootstrap(participant)) {
       this.sendMessage(socket, step.message);
     }
   }
@@ -901,7 +841,9 @@ export class RealtimeService {
     this.sendMessage(target, buildSignalError(code, message, requestId));
   }
 
-  private startHeartbeat(): void {
-    this.connections.startHeartbeat();
+  private broadcast(message: ServerSignalingMessage): void {
+    for (const connection of this.connections.authenticated()) {
+      this.sendMessage(connection.socket, message);
+    }
   }
 }

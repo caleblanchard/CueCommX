@@ -1,7 +1,9 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
-import { WebSocket } from "ws";
+import type { WebSocket } from "ws";
+
+import type { OperatorSessionDetachReason } from "./types.js";
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 
@@ -9,6 +11,7 @@ export interface ConnectionRecord {
   authenticationAttempted: boolean;
   authenticationPromise?: Promise<void>;
   cleanupPromise?: Promise<void>;
+  detachReason?: OperatorSessionDetachReason;
   isAlive: boolean;
   requestHost?: string;
   sessionToken?: string;
@@ -77,10 +80,6 @@ export class ConnectionRegistry {
 
   get(socket: WebSocket): ConnectionRecord | undefined {
     return this.connections.get(socket);
-  }
-
-  has(connection: ConnectionRecord): boolean {
-    return this.connections.get(connection.socket) === connection;
   }
 
   delete(socket: WebSocket): boolean {
