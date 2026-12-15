@@ -645,7 +645,7 @@ export class RealtimeService {
         return;
       }
 
-      const command = this.toCoordinationCommand(parsed);
+      const command = this.toOperatorSessionCommand(parsed);
 
       if (!command) {
         this.sendSignalError(connection.socket, "invalid-message", "That realtime message is not supported.");
@@ -667,7 +667,7 @@ export class RealtimeService {
     }
   }
 
-  private toCoordinationCommand(
+  private toOperatorSessionCommand(
     message: ClientSignalingMessage,
   ): OperatorSessionCommand | undefined {
     switch (message.type) {
