@@ -828,6 +828,28 @@ describe("createApp", () => {
 
     socket.send(
       JSON.stringify({
+        type: "talk:stop",
+        payload: {
+          channelIds: ["ch-production"],
+        },
+      }),
+    );
+
+    const talkStopState = await waitForJsonMessage<{
+      payload: {
+        talkChannelIds: string[];
+        talking: boolean;
+      };
+      type: string;
+    }>(socket, "operator-state");
+
+    expect(talkStopState.payload).toMatchObject({
+      talkChannelIds: [],
+      talking: false,
+    });
+
+    socket.send(
+      JSON.stringify({
         type: "listen:toggle",
         payload: {
           channelId: "ch-video",
