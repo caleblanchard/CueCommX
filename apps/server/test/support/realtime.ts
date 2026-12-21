@@ -111,7 +111,7 @@ export function createJsonMessageCollector(socket: WebSocket, defaultTimeoutMs: 
 export async function waitForJsonMessage<T>(
   socket: WebSocket,
   type: string,
-  timeoutMs: number = 2_000,
+  timeoutMs: number = 10_000,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
 
