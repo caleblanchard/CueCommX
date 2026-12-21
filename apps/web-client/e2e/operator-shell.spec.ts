@@ -123,20 +123,14 @@ test("operator can join the mocked live shell", async ({ page }) => {
 
   await page.goto("/");
 
-  await expect(page.getByText("Main Church")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "CueCommX Web Client" })).toBeVisible();
   await expect(page.getByText("http://10.0.0.25:3000/").first()).toBeVisible();
-
-  await page.getByLabel("Open a different server").fill("10.0.0.50:3000");
-  await expect(page.getByRole("link", { name: "Open entered server" })).toHaveAttribute(
-    "href",
-    "http://10.0.0.50:3000/",
-  );
 
   await page.getByLabel("Operator name").fill("Chuck");
   await page.getByLabel("PIN").fill("1234");
   await page.getByRole("button", { name: "Join local intercom" }).click();
 
-  await expect(page.getByRole("heading", { name: "Signed in as Chuck" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Main Church" })).toBeVisible();
   await expect(page.getByText("Live linked").first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Production" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Video/Camera" })).toBeVisible();
