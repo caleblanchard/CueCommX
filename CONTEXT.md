@@ -16,10 +16,15 @@ _Avoid_: realtime service, signaling hub
 Per-channel text traffic that shares transport with live comms but is separate from Operator-session coordination.
 _Avoid_: signaling, realtime coordination
 
+**Media wire translation**:
+The shared mapping between CueCommX protocol media types and the mediasoup transport types used to set up Operator session audio. Lives in `@cuecommx/core`; the web and mobile operator clients cross the same interface.
+_Avoid_: media controller mapping, mediasoup adapter
+
 ## Relationships
 
 - **Operator-session coordination** reads and updates **Operator session** state
 - **Channel chat** shares transport with **Operator-session coordination** but remains a sibling concern
+- Both operator clients cross **Media wire translation** when establishing Operator session audio
 
 ## Example dialogue
 

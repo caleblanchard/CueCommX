@@ -19,5 +19,8 @@
   },
   "dependencies": {
     "@cuecommx/protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "mediasoup-client": "^3.18.7"
   }
 }
