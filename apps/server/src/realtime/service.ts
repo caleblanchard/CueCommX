@@ -245,12 +245,14 @@ export class RealtimeService {
     }));
   }
 
+  private getActiveRecordingChannelIds(): string[] {
+    return this.options.recordingService?.getActiveRecordings().map((recording) => recording.channelId) ?? [];
+  }
+
   broadcastRecordingState(): void {
-    const recordingService = this.options.recordingService;
-    const activeChannelIds = recordingService?.getActiveChannelIds() ?? [];
     this.broadcast({
       type: "recording:state",
-      payload: { activeChannelIds },
+      payload: { activeChannelIds: this.getActiveRecordingChannelIds() },
     });
   }
 
@@ -875,7 +877,7 @@ export class RealtimeService {
       });
     }
 
-    const recordingActiveIds = this.options.recordingService?.getActiveChannelIds() ?? [];
+    const recordingActiveIds = this.getActiveRecordingChannelIds();
     if (recordingActiveIds.length > 0) {
       this.sendMessage(socket, {
         type: "recording:state",

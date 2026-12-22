@@ -433,26 +433,29 @@ describe("server regressions", () => {
     await app.close();
   });
 
-  it("rejects deleting an active recording file", async () => {
+  async function createAuthenticatedAdminApp() {
     database.createUser({ username: "Admin", role: "admin", pinHash: hashPin("1234") });
-
     const app = createApp({
       config: buildTestConfig(workingDirectory),
       database,
       mediaService: createMediaServiceSpy([]),
       sessionStore,
     });
-
     const adminToken = (await app.inject({
       method: "POST",
       url: "/api/auth/login",
       payload: { username: "Admin", pin: "1234" },
     })).json().sessionToken as string;
+    return { app, auth: { authorization: `Bearer ${adminToken}` } };
+  }
+
+  it("rejects deleting an active recording file", async () => {
+    const { app, auth } = await createAuthenticatedAdminApp();
 
     const startResponse = await app.inject({
       method: "POST",
       url: "/api/admin/recording/start",
-      headers: { authorization: `Bearer ${adminToken}` },
+      headers: auth,
       payload: { channelId: "ch-production" },
     });
     expect(startResponse.statusCode).toBe(200);
@@ -460,7 +463,7 @@ describe("server regressions", () => {
     const listResponse = await app.inject({
       method: "GET",
       url: "/api/admin/recordings",
-      headers: { authorization: `Bearer ${adminToken}` },
+      headers: auth,
     });
     const filename = (listResponse.json() as Array<{ filename: string }>)[0]?.filename;
     expect(filename).toBeTruthy();
@@ -468,14 +471,14 @@ describe("server regressions", () => {
     const deleteWhileActiveResponse = await app.inject({
       method: "DELETE",
       url: `/api/admin/recordings/${encodeURIComponent(filename!)}`,
-      headers: { authorization: `Bearer ${adminToken}` },
+      headers: auth,
     });
     expect(deleteWhileActiveResponse.statusCode).toBe(409);
 
     const stopResponse = await app.inject({
       method: "POST",
       url: "/api/admin/recording/stop",
-      headers: { authorization: `Bearer ${adminToken}` },
+      headers: auth,
       payload: { channelId: "ch-production" },
     });
     expect(stopResponse.statusCode).toBe(200);
@@ -483,9 +486,58 @@ describe("server regressions", () => {
     const deleteAfterStopResponse = await app.inject({
       method: "DELETE",
       url: `/api/admin/recordings/${encodeURIComponent(filename!)}`,
-      headers: { authorization: `Bearer ${adminToken}` },
+      headers: auth,
     });
     expect(deleteAfterStopResponse.statusCode).toBe(204);
+
+    await app.close();
+  });
+
+  it("serves recording downloads through the recording module's file seam", async () => {
+    const { app, auth } = await createAuthenticatedAdminApp();
+
+    expect((await app.inject({
+      method: "GET",
+      url: "/api/admin/recordings/..%2F..%2Fetc%2Fpasswd",
+      headers: auth,
+    })).statusCode).toBe(400);
+
+    expect((await app.inject({
+      method: "GET",
+      url: "/api/admin/recordings/missing.jsonl",
+      headers: auth,
+    })).statusCode).toBe(404);
+
+    expect((await app.inject({
+      method: "POST",
+      url: "/api/admin/recording/start",
+      headers: auth,
+      payload: { channelId: "ch-production" },
+    })).statusCode).toBe(200);
+
+    const listResponse = await app.inject({
+      method: "GET",
+      url: "/api/admin/recordings",
+      headers: auth,
+    });
+    const filename = (listResponse.json() as Array<{ filename: string }>)[0]?.filename;
+    expect(filename).toBeTruthy();
+
+    const downloadResponse = await app.inject({
+      method: "GET",
+      url: `/api/admin/recordings/${encodeURIComponent(filename!)}`,
+      headers: auth,
+    });
+    expect(downloadResponse.statusCode).toBe(200);
+    expect(downloadResponse.headers["content-type"]).toContain("application/x-ndjson");
+    expect(downloadResponse.body).toContain('"event":"recording:start"');
+
+    expect((await app.inject({
+      method: "POST",
+      url: "/api/admin/recording/stop",
+      headers: auth,
+      payload: { channelId: "ch-production" },
+    })).statusCode).toBe(200);
 
     await app.close();
   });

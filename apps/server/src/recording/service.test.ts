@@ -20,9 +20,9 @@ describe("RecordingService", () => {
     rmSync(TEST_DIR, { recursive: true, force: true });
   });
 
-  it("creates the recordings directory on ensureDirectory", async () => {
+  it("creates the recordings directory on listRecordings", async () => {
     expect(existsSync(TEST_DIR)).toBe(false);
-    await service.ensureDirectory();
+    await service.listRecordings();
     expect(existsSync(TEST_DIR)).toBe(true);
   });
 
@@ -34,7 +34,6 @@ describe("RecordingService", () => {
     expect(active[0]?.channelId).toBe("ch-1");
     expect(active[0]?.channelName).toBe("Production");
     expect(service.isRecording("ch-1")).toBe(true);
-    expect(service.getActiveChannelIds()).toContain("ch-1");
   });
 
   it("does not create duplicate recording for same channel", async () => {
@@ -129,7 +128,6 @@ describe("RecordingService", () => {
   });
 
   it("listRecordings returns empty array when directory is empty", async () => {
-    await service.ensureDirectory();
     const files = await service.listRecordings();
     expect(files).toEqual([]);
   });
@@ -158,7 +156,6 @@ describe("RecordingService", () => {
   });
 
   it("deleteRecording returns not-found for nonexistent file", async () => {
-    await service.ensureDirectory();
     const deleted = await service.deleteRecording("nonexistent.jsonl");
     expect(deleted).toBe("not-found");
   });
@@ -174,7 +171,7 @@ describe("RecordingService", () => {
   });
 
   it("pruneOlderThan removes old files", async () => {
-    await service.ensureDirectory();
+    mkdirSync(TEST_DIR, { recursive: true });
 
     // Create a fake old file with a past mtime
     const oldFile = join(TEST_DIR, "OldChannel_2020-01-01_00-00-00.jsonl");
@@ -223,14 +220,46 @@ describe("RecordingService", () => {
     await service.startRecording("ch-3", "Video");
 
     expect(service.getActiveRecordings()).toHaveLength(3);
-    expect(service.getActiveChannelIds()).toEqual(
-      expect.arrayContaining(["ch-1", "ch-2", "ch-3"]),
-    );
+    expect(service.isRecording("ch-1")).toBe(true);
+    expect(service.isRecording("ch-2")).toBe(true);
+    expect(service.isRecording("ch-3")).toBe(true);
 
     service.logTalkEvent("start", "u1", "Alice", ["ch-1", "ch-2"]);
 
     await service.stopRecording("ch-2");
     expect(service.getActiveRecordings()).toHaveLength(2);
     expect(service.isRecording("ch-2")).toBe(false);
+  });
+
+  it("openRecording streams the contents of a saved file", async () => {
+    await service.startRecording("ch-1", "Production");
+    service.logTalkEvent("start", "u1", "Alice", ["ch-1"]);
+    await service.stopRecording("ch-1");
+
+    const [file] = await service.listRecordings();
+    const opened = await service.openRecording(file!.filename);
+    expect(opened).not.toBe("invalid");
+    expect(opened).not.toBe("not-found");
+    if (opened === "invalid" || opened === "not-found") return;
+
+    const content = await new Promise<string>((resolve, reject) => {
+      let text = "";
+      opened.setEncoding("utf-8");
+      opened.on("data", (chunk: string | Buffer) => { text += String(chunk); });
+      opened.on("end", () => resolve(text));
+      opened.on("error", reject);
+    });
+    expect(content.trim().split("\n")).toHaveLength(3);
+    expect(JSON.parse(content.trim().split("\n")[1]!).event).toBe("talk:start");
+  });
+
+  it("openRecording rejects traversal and non-jsonl filenames", async () => {
+    expect(await service.openRecording("../../../etc/passwd")).toBe("invalid");
+    expect(await service.openRecording("malicious.sh")).toBe("invalid");
+    expect(await service.openRecording("sub/file.jsonl")).toBe("invalid");
+  });
+
+  it("openRecording returns not-found for a missing file", async () => {
+    expect(await service.openRecording("missing.jsonl")).toBe("not-found");
   });
 });
