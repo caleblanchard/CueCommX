@@ -892,21 +892,22 @@ export function createApp(options: CreateAppOptions) {
           ? (request.params as { filename: string }).filename
           : undefined;
 
-      if (!filename || !filename.endsWith(".jsonl") || filename.includes("..") || filename.includes("/")) {
+      if (!filename) {
         return reply.code(400).send(createFailureResponse("Invalid filename."));
       }
 
-      const { createReadStream, existsSync: fileExists } = await import("node:fs");
-      const { join } = await import("node:path");
-      const filePath = join(recordingService.getRecordingsDir(), filename);
+      const openedRecording = await recordingService.openRecording(filename);
+      if (openedRecording === "invalid") {
+        return reply.code(400).send(createFailureResponse("Invalid filename."));
+      }
 
-      if (!fileExists(filePath)) {
+      if (openedRecording === "not-found") {
         return reply.code(404).send(createFailureResponse("Recording file not found."));
       }
 
       void reply.header("Content-Type", "application/x-ndjson");
       void reply.header("Content-Disposition", `attachment; filename="${filename}"`);
-      return reply.send(createReadStream(filePath));
+      return reply.send(openedRecording);
     });
 
     configuredApp.delete("/api/admin/recordings/:filename", async (request, reply) => {

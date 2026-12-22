@@ -1,8 +1,8 @@
-import { createWriteStream, type WriteStream } from "node:fs";
-import { mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { createWriteStream, type ReadStream, type WriteStream } from "node:fs";
+import { mkdir, open, readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
-export interface RecordingEvent {
+interface RecordingEvent {
   timestamp: number;
   event: string;
   userId?: string;
@@ -12,13 +12,19 @@ export interface RecordingEvent {
   detail?: string;
 }
 
-export interface RecordingSession {
+interface RecordingSession {
   channelId: string;
   channelName: string;
   startedAt: number;
   filename: string;
   filePath: string;
   writeStream: WriteStream;
+}
+
+export interface ActiveRecording {
+  channelId: string;
+  channelName: string;
+  startedAt: number;
 }
 
 export interface RecordingFileInfo {
@@ -34,6 +40,7 @@ export interface StopRecordingResult {
 }
 
 export type DeleteRecordingResult = "active" | "deleted" | "invalid" | "not-found";
+export type OpenRecordingResult = ReadStream | "invalid" | "not-found";
 
 export type RecordingErrorHandler = (channelId: string, error: Error) => void | Promise<void>;
 
@@ -58,17 +65,13 @@ function formatTimestamp(ts: number): string {
   return `${yyyy}-${MM}-${dd}_${HH}-${mm}-${ss}`;
 }
 
-function parseFilenameDate(filename: string): Date | undefined {
-  const match = filename.match(/(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})/);
-  if (!match) return undefined;
-  const iso = match[1].replace("_", "T").replace(/-/g, (m, offset: number) =>
-    offset > 4 && offset < 10 ? m : "-",
-  );
-  const parts = match[1].split("_");
-  if (!parts[0] || !parts[1]) return undefined;
-  const dateStr = `${parts[0]}T${parts[1].replace(/-/g, ":")}`;
-  const d = new Date(dateStr);
-  return Number.isNaN(d.getTime()) ? undefined : d;
+function parseRecordingFilename(filename: string): { channelName: string; date: string } {
+  const base = filename.slice(0, -".jsonl".length);
+  const [channelName] = base.split("_");
+  return {
+    channelName,
+    date: base.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? "unknown",
+  };
 }
 
 function isValidRecordingFilename(filename: string): boolean {
@@ -92,12 +95,31 @@ export class RecordingService {
     this.onError = options.onError;
   }
 
-  async ensureDirectory(): Promise<void> {
+  private async ensureDirectory(): Promise<void> {
     await mkdir(this.recordingsDir, { recursive: true });
   }
 
-  getRecordingsDir(): string {
-    return this.recordingsDir;
+  private buildFilePath(filename: string): string {
+    return path.join(this.recordingsDir, filename);
+  }
+
+  private resolveRecordingPath(filename: string): string | undefined {
+    return isValidRecordingFilename(filename) ? this.buildFilePath(filename) : undefined;
+  }
+
+  private isActiveFilename(filename: string): boolean {
+    return [...this.recordings.values()].some((session) => session.filename === filename);
+  }
+
+  private writeEvent(channelId: string, event: RecordingEvent): void {
+    const session = this.recordings.get(channelId);
+    if (!session) return;
+
+    try {
+      session.writeStream.write(JSON.stringify(event) + "\n");
+    } catch {
+      // Never crash the server on recording I/O errors
+    }
   }
 
   async startRecording(channelId: string, channelName: string): Promise<void> {
@@ -110,7 +132,7 @@ export class RecordingService {
     const now = Date.now();
     const safeName = sanitizeFilename(channelName);
     const filename = `${safeName}_${formatTimestamp(now)}.jsonl`;
-    const filePath = path.join(this.recordingsDir, filename);
+    const filePath = this.buildFilePath(filename);
 
     const writeStream = this.createWriteStream(filePath);
     let errorReported = false;
@@ -185,17 +207,6 @@ export class RecordingService {
     };
   }
 
-  writeEvent(channelId: string, event: RecordingEvent): void {
-    const session = this.recordings.get(channelId);
-    if (!session) return;
-
-    try {
-      session.writeStream.write(JSON.stringify(event) + "\n");
-    } catch {
-      // Never crash the server on recording I/O errors
-    }
-  }
-
   logTalkEvent(
     mode: "start" | "stop",
     userId: string,
@@ -216,7 +227,7 @@ export class RecordingService {
     }
   }
 
-  getActiveRecordings(): { channelId: string; channelName: string; startedAt: number }[] {
+  getActiveRecordings(): ActiveRecording[] {
     return [...this.recordings.values()].map((session) => ({
       channelId: session.channelId,
       channelName: session.channelName,
@@ -224,16 +235,8 @@ export class RecordingService {
     }));
   }
 
-  getActiveChannelIds(): string[] {
-    return [...this.recordings.keys()];
-  }
-
   isRecording(channelId: string): boolean {
     return this.recordings.has(channelId);
-  }
-
-  isActiveRecordingFilename(filename: string): boolean {
-    return [...this.recordings.values()].some((session) => session.filename === filename);
   }
 
   async listRecordings(): Promise<RecordingFileInfo[]> {
@@ -243,19 +246,17 @@ export class RecordingService {
       const results: RecordingFileInfo[] = [];
 
       for (const entry of entries) {
-        if (!entry.endsWith(".jsonl")) continue;
+        const filePath = this.resolveRecordingPath(entry);
+        if (!filePath) continue;
 
         try {
-          const filePath = path.join(this.recordingsDir, entry);
           const fileStat = await stat(filePath);
-          const parts = entry.replace(".jsonl", "").split("_");
-          const channelName = parts[0] ?? "unknown";
-          const dateMatch = entry.match(/(\d{4}-\d{2}-\d{2})/);
+          const { channelName, date } = parseRecordingFilename(entry);
 
           results.push({
             filename: entry,
             channelName,
-            date: dateMatch?.[1] ?? "unknown",
+            date,
             sizeBytes: fileStat.size,
           });
         } catch {
@@ -270,17 +271,30 @@ export class RecordingService {
     }
   }
 
-  async deleteRecording(filename: string): Promise<DeleteRecordingResult> {
-    if (!isValidRecordingFilename(filename)) {
-      return "invalid";
-    }
+  async openRecording(filename: string): Promise<OpenRecordingResult> {
+    const filePath = this.resolveRecordingPath(filename);
+    if (!filePath) return "invalid";
 
-    if (this.isActiveRecordingFilename(filename)) {
+    try {
+      const handle = await open(filePath, "r");
+      return handle.createReadStream();
+    } catch (error) {
+      if (isErrnoException(error) && error.code === "ENOENT") {
+        return "not-found";
+      }
+      throw error;
+    }
+  }
+
+  async deleteRecording(filename: string): Promise<DeleteRecordingResult> {
+    const filePath = this.resolveRecordingPath(filename);
+    if (!filePath) return "invalid";
+
+    if (this.isActiveFilename(filename)) {
       return "active";
     }
 
     try {
-      const filePath = path.join(this.recordingsDir, filename);
       await unlink(filePath);
       return "deleted";
     } catch (error) {
@@ -304,10 +318,11 @@ export class RecordingService {
       );
 
       for (const entry of entries) {
-        if (!entry.endsWith(".jsonl") || activeFilenames.has(entry)) continue;
+        if (activeFilenames.has(entry)) continue;
+        const filePath = this.resolveRecordingPath(entry);
+        if (!filePath) continue;
 
         try {
-          const filePath = path.join(this.recordingsDir, entry);
           const fileStat = await stat(filePath);
 
           if (fileStat.mtimeMs < cutoff) {
