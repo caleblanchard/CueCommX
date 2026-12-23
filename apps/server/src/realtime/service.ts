@@ -14,7 +14,7 @@ import {
 } from "@cuecommx/protocol";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
-import { SessionStore } from "../auth/session-store.js";
+import type { SessionResolver } from "../auth/session-authority.js";
 import { DatabaseService } from "../db/database.js";
 import type { MediaRequestMessage, RealtimeMediaService } from "../media/service.js";
 import type { OscService } from "../osc/service.js";
@@ -57,7 +57,7 @@ export interface RealtimeServiceOptions {
   oscService?: OscService;
   path?: string;
   recordingService?: RecordingService;
-  sessionStore: SessionStore;
+  sessionResolver: SessionResolver;
   tallyService?: TallyService;
   onStateChange?: () => void;
 }
@@ -90,7 +90,7 @@ export class RealtimeService {
     this.coordination = new OperatorSessionCoordination({
       database: options.database,
       maxUsers: options.maxUsers,
-      sessionStore: options.sessionStore,
+      sessionResolver: options.sessionResolver,
     });
     this.mediaRouting = new MediaRoutingModule({
       mediaService: options.mediaService,

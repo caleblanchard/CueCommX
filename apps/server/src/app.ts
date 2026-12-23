@@ -28,11 +28,13 @@ import {
   UsersListResponseSchema,
 } from "@cuecommx/protocol";
 
-import { createFailureResponse, requireAdminSession, requireOperatorSession } from "./auth/http-session.js";
 import { hashPin, verifyPin } from "./auth/pin.js";
+import { SessionAuthority } from "./auth/session-authority.js";
 import { SessionStore } from "./auth/session-store.js";
 import type { CueCommXConfig } from "./config.js";
 import { DatabaseService } from "./db/database.js";
+import { bearerToken, createSessionGuard, sessionOf } from "./http/session-guard.js";
+import { createFailureResponse } from "./http/responses.js";
 import {
   CueCommXMdnsAdvertiser,
   type MdnsAdvertiser,
@@ -143,6 +145,7 @@ function normalizeHostname(hostname: string): string {
 export function createApp(options: CreateAppOptions) {
   const database = options.database ?? new DatabaseService({ dbPath: options.config.dbPath });
   const sessionStore = options.sessionStore ?? new SessionStore();
+  const sessionAuthority = new SessionAuthority(database, sessionStore);
   const startTime = options.startTime ?? Date.now();
   const webClientDistPath = resolveStaticBundlePath(options.webClientDistPath, "../../web-client/dist");
   const adminUiDistPath = resolveStaticBundlePath(options.adminUiDistPath, "../../admin-ui/dist");
@@ -204,7 +207,7 @@ export function createApp(options: CreateAppOptions) {
     mediaService,
     oscService,
     recordingService,
-    sessionStore,
+    sessionResolver: sessionAuthority,
     tallyService,
     onStateChange: () => {
       const state = realtimeService.getPublicState();
@@ -224,6 +227,8 @@ export function createApp(options: CreateAppOptions) {
   const configureApp = <Server extends HttpServer | HttpsServer>(
     configuredApp: FastifyInstance<Server>,
   ) => {
+    const guard = createSessionGuard(configuredApp, sessionAuthority);
+
     mdnsAdvertiser.start();
 
     if (mdnsAdvertiser.getStatus().error) {
@@ -306,13 +311,7 @@ export function createApp(options: CreateAppOptions) {
 
     configuredApp.get("/api/channels", async () => database.listChannels());
 
-    configuredApp.get("/api/tally/status", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.get("/api/tally/status", { preHandler: guard("admin") }, async (request, reply) => {
       return {
         sources: tallyService?.getSources() ?? [],
         config: {
@@ -376,36 +375,14 @@ export function createApp(options: CreateAppOptions) {
       );
     }
 
-    configuredApp.get("/api/auth/session", async (request, reply) => {
-      const authorization = request.headers.authorization;
-
-      if (typeof authorization !== "string") {
-        return reply.code(401).send(createFailureResponse("Bearer session token is required."));
-      }
-
-      const [scheme, token] = authorization.split(" ");
-
-      if (scheme !== "Bearer" || !token) {
-        return reply.code(401).send(createFailureResponse("Bearer session token is required."));
-      }
-
-      const session = sessionStore.get(token);
-
-      if (!session) {
-        return reply.code(401).send(createFailureResponse("Session token is invalid or expired."));
-      }
-
-      const user = database.getUser(session.userId);
-
-      if (!user) {
-        return reply.code(401).send(createFailureResponse("Session user was not found."));
-      }
+    configuredApp.get("/api/auth/session", { preHandler: guard() }, async (request, reply) => {
+      const { sessionToken, user } = sessionOf(request);
 
       return reply.code(200).send(
         AuthSuccessResponseSchema.parse({
           success: true,
           protocolVersion: PROTOCOL_VERSION,
-          sessionToken: token,
+          sessionToken,
           user,
           channels: database.listAssignedChannels(user.id),
           groups: database.listGroups(),
@@ -415,10 +392,9 @@ export function createApp(options: CreateAppOptions) {
     });
 
     configuredApp.delete("/api/auth/session", async (request, reply) => {
-      const authorization = request.headers.authorization;
-      const [scheme, token] = typeof authorization === "string" ? authorization.split(" ") : [];
+      const token = bearerToken(request.headers.authorization);
 
-      if (scheme === "Bearer" && token) {
+      if (token) {
         sessionStore.delete(token);
         await realtimeService.disconnectSession(token, "Session logged out.", "logout");
       }
@@ -450,41 +426,24 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(200).send(createSuccessResponse(database, sessionStore, user.id));
     });
 
-    configuredApp.get("/api/preferences", async (request, reply) => {
-      const sessionContext = requireOperatorSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
-      return { preferences: database.getUserPreferences(sessionContext.user.id) };
+    configuredApp.get("/api/preferences", { preHandler: guard("operator") }, async (request, reply) => {
+      return { preferences: database.getUserPreferences(sessionOf(request).user.id) };
     });
 
-    configuredApp.put("/api/preferences", async (request, reply) => {
-      const sessionContext = requireOperatorSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.put("/api/preferences", { preHandler: guard("operator") }, async (request, reply) => {
       const parsed = SavePreferencesRequestSchema.safeParse(request.body);
 
       if (!parsed.success) {
         return reply.code(400).send(createFailureResponse(parsed.error.issues[0]?.message ?? "Invalid preferences."));
       }
 
-      database.saveUserPreferences(sessionContext.user.id, parsed.data);
+      const { user } = sessionOf(request);
+      database.saveUserPreferences(user.id, parsed.data);
 
-      return { preferences: database.getUserPreferences(sessionContext.user.id) };
+      return { preferences: database.getUserPreferences(user.id) };
     });
 
-    configuredApp.get("/api/users", async (request, reply) => {
-      const sessionContext = requireOperatorSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.get("/api/users", { preHandler: guard("operator") }, async (request, reply) => {
       return UsersListResponseSchema.parse(
         database.listUsers().map((user) => ({
           ...user,
@@ -494,13 +453,7 @@ export function createApp(options: CreateAppOptions) {
       );
     });
 
-    configuredApp.post("/api/users", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.post("/api/users", { preHandler: guard("admin") }, async (request, reply) => {
       const parsed = CreateUserRequestSchema.safeParse(request.body);
 
       if (!parsed.success) {
@@ -525,13 +478,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(201).send(createManagedUserResponse(database, realtimeService, userId));
     });
 
-    configuredApp.put("/api/users/:id", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.put("/api/users/:id", { preHandler: guard("admin") }, async (request, reply) => {
       const userId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id
@@ -583,13 +530,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(200).send(createManagedUserResponse(database, realtimeService, userId));
     });
 
-    configuredApp.post("/api/users/:id/force-mute", async (request, reply) => {
-      const sessionContext = requireOperatorSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.post("/api/users/:id/force-mute", { preHandler: guard("operator") }, async (request, reply) => {
       const userId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id
@@ -610,13 +551,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(204).send();
     });
 
-    configuredApp.post("/api/channels/:id/unlatch", async (request, reply) => {
-      const sessionContext = requireOperatorSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.post("/api/channels/:id/unlatch", { preHandler: guard("operator") }, async (request, reply) => {
       const channelId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id
@@ -635,13 +570,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(204).send();
     });
 
-    configuredApp.delete("/api/users/:id", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.delete("/api/users/:id", { preHandler: guard("admin") }, async (request, reply) => {
       const userId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id
@@ -657,7 +586,7 @@ export function createApp(options: CreateAppOptions) {
         return reply.code(404).send(createFailureResponse("User not found."));
       }
 
-      if (sessionContext.user.id === userId) {
+      if (sessionOf(request).user.id === userId) {
         return reply.code(409).send(createFailureResponse("The active admin session cannot delete itself."));
       }
 
@@ -672,13 +601,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(204).send();
     });
 
-    configuredApp.post("/api/channels", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.post("/api/channels", { preHandler: guard("admin") }, async (request, reply) => {
       const parsed = CreateChannelRequestSchema.safeParse(request.body);
 
       if (!parsed.success) {
@@ -708,13 +631,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(201).send(database.createChannel(parsed.data));
     });
 
-    configuredApp.put("/api/channels/:id", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.put("/api/channels/:id", { preHandler: guard("admin") }, async (request, reply) => {
       const channelId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id
@@ -762,13 +679,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(200).send(channel);
     });
 
-    configuredApp.delete("/api/channels/:id", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.delete("/api/channels/:id", { preHandler: guard("admin") }, async (request, reply) => {
       const channelId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id
@@ -790,13 +701,7 @@ export function createApp(options: CreateAppOptions) {
 
     // --- Event log endpoints ---
 
-    configuredApp.get("/api/admin/event-log", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.get("/api/admin/event-log", { preHandler: guard("admin") }, async (request, reply) => {
       const query = request.query as Record<string, string | undefined>;
 
       return database.getEventLog({
@@ -810,13 +715,7 @@ export function createApp(options: CreateAppOptions) {
       });
     });
 
-    configuredApp.delete("/api/admin/event-log", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.delete("/api/admin/event-log", { preHandler: guard("admin") }, async (request, reply) => {
       const body = (request.body ?? {}) as { olderThanDays?: number };
       const olderThanDays = typeof body.olderThanDays === "number" ? body.olderThanDays : 30;
 
@@ -827,10 +726,7 @@ export function createApp(options: CreateAppOptions) {
 
     // --- Recording endpoints ---
 
-    configuredApp.post("/api/admin/recording/start", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
-
+    configuredApp.post("/api/admin/recording/start", { preHandler: guard("admin") }, async (request, reply) => {
       const body = (request.body ?? {}) as { channelId?: string };
       if (typeof body.channelId !== "string" || !body.channelId) {
         return reply.code(400).send(createFailureResponse("channelId is required."));
@@ -849,10 +745,7 @@ export function createApp(options: CreateAppOptions) {
       }
     });
 
-    configuredApp.post("/api/admin/recording/stop", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
-
+    configuredApp.post("/api/admin/recording/stop", { preHandler: guard("admin") }, async (request, reply) => {
       const body = (request.body ?? {}) as { channelId?: string };
       if (typeof body.channelId !== "string" || !body.channelId) {
         return reply.code(400).send(createFailureResponse("channelId is required."));
@@ -869,24 +762,15 @@ export function createApp(options: CreateAppOptions) {
       }
     });
 
-    configuredApp.get("/api/admin/recording/active", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
-
+    configuredApp.get("/api/admin/recording/active", { preHandler: guard("admin") }, async (request, reply) => {
       return recordingService.getActiveRecordings();
     });
 
-    configuredApp.get("/api/admin/recordings", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
-
+    configuredApp.get("/api/admin/recordings", { preHandler: guard("admin") }, async (request, reply) => {
       return recordingService.listRecordings();
     });
 
-    configuredApp.get("/api/admin/recordings/:filename", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
-
+    configuredApp.get("/api/admin/recordings/:filename", { preHandler: guard("admin") }, async (request, reply) => {
       const filename =
         typeof (request.params as { filename?: unknown }).filename === "string"
           ? (request.params as { filename: string }).filename
@@ -910,10 +794,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.send(openedRecording);
     });
 
-    configuredApp.delete("/api/admin/recordings/:filename", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
-
+    configuredApp.delete("/api/admin/recordings/:filename", { preHandler: guard("admin") }, async (request, reply) => {
       const filename =
         typeof (request.params as { filename?: unknown }).filename === "string"
           ? (request.params as { filename: string }).filename
@@ -942,10 +823,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(204).send();
     });
 
-    configuredApp.delete("/api/admin/recordings", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
-
+    configuredApp.delete("/api/admin/recordings", { preHandler: guard("admin") }, async (request, reply) => {
       const body = (request.body ?? {}) as { olderThanDays?: number };
       const olderThanDays = typeof body.olderThanDays === "number" ? body.olderThanDays : 30;
       const pruned = await recordingService.pruneOlderThan(olderThanDays);
@@ -1037,9 +915,7 @@ export function createApp(options: CreateAppOptions) {
 
     // --- OSC status endpoint ---
 
-    configuredApp.get("/api/osc/status", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
+    configuredApp.get("/api/osc/status", { preHandler: guard("admin") }, async (request, reply) => {
       return {
         enabled: oscService.getConfig().enabled,
         running: oscService.isRunning,
@@ -1049,9 +925,7 @@ export function createApp(options: CreateAppOptions) {
 
     // --- GPIO status endpoint ---
 
-    configuredApp.get("/api/gpio/status", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
+    configuredApp.get("/api/gpio/status", { preHandler: guard("admin") }, async (request, reply) => {
       return {
         enabled: gpioService.getConfig().enabled,
         running: gpioService.isRunning,
@@ -1059,32 +933,18 @@ export function createApp(options: CreateAppOptions) {
       };
     });
 
-    configuredApp.get("/api/gpio/devices", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-      if (!sessionContext) return reply;
+    configuredApp.get("/api/gpio/devices", { preHandler: guard("admin") }, async (request, reply) => {
       const devices = await GpioService.listHidDevices();
       return { devices };
     });
 
     // --- Group endpoints ---
 
-    configuredApp.get("/api/groups", async (request, reply) => {
-      const sessionContext = requireOperatorSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.get("/api/groups", { preHandler: guard("operator") }, async (request, reply) => {
       return database.listGroups();
     });
 
-    configuredApp.post("/api/groups", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.post("/api/groups", { preHandler: guard("admin") }, async (request, reply) => {
       const parsed = CreateGroupRequestSchema.safeParse(request.body);
 
       if (!parsed.success) {
@@ -1106,13 +966,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(201).send(database.createGroup(parsed.data));
     });
 
-    configuredApp.put("/api/groups/:id", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.put("/api/groups/:id", { preHandler: guard("admin") }, async (request, reply) => {
       const groupId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id
@@ -1159,13 +1013,7 @@ export function createApp(options: CreateAppOptions) {
       return reply.code(200).send(group);
     });
 
-    configuredApp.delete("/api/groups/:id", async (request, reply) => {
-      const sessionContext = requireAdminSession(request, reply, database, sessionStore);
-
-      if (!sessionContext) {
-        return reply;
-      }
-
+    configuredApp.delete("/api/groups/:id", { preHandler: guard("admin") }, async (request, reply) => {
       const groupId =
         typeof (request.params as { id?: unknown }).id === "string"
           ? (request.params as { id: string }).id

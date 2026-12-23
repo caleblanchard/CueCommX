@@ -430,17 +430,13 @@ export class OperatorSessionCoordination {
       });
     }
 
-    const session = this.options.sessionStore.get(sessionToken);
+    const resolved = this.options.sessionResolver.resolve(sessionToken);
 
-    if (!session) {
-      return this.reject("unauthorized", "Session token is invalid or expired.", sessionToken, true);
+    if (!resolved.ok) {
+      return this.reject("unauthorized", resolved.message, sessionToken, true);
     }
 
-    const user = this.options.database.getUser(session.userId);
-
-    if (!user) {
-      return this.reject("unauthorized", "Session user was not found.", sessionToken, true);
-    }
+    const user = resolved.user;
 
     const maxUsers = this.options.maxUsers;
     if (maxUsers !== undefined && maxUsers > 0 && this.sessions.size >= maxUsers) {
