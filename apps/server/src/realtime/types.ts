@@ -9,7 +9,7 @@ import type {
   UserRole,
 } from "@cuecommx/protocol";
 
-import type { SessionStore } from "../auth/session-store.js";
+import type { SessionResolver } from "../auth/session-authority.js";
 import type { DatabaseService } from "../db/database.js";
 
 import type { StepBuilder } from "./steps.js";
@@ -200,7 +200,7 @@ export interface OperatorSessionMediaRoutingContext {
 export interface OperatorSessionCoordinationOptions {
   database: DatabaseService;
   maxUsers?: number;
-  sessionStore: SessionStore;
+  sessionResolver: SessionResolver;
 }
 
 export interface FeatureContext {

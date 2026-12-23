@@ -1,17 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { SessionStore } from "../src/auth/session-store.js";
-import { DatabaseService } from "../src/db/database.js";
+import { SessionAuthority } from "../src/auth/session-authority.js";
 import { OperatorSessionCoordination } from "../src/realtime/operator-session-coordination.js";
 import type {
   CoordinationSession,
   OperatorSessionCoordinationResult,
   OperatorSessionCoordinationStep,
 } from "../src/realtime/types.js";
+import { createSessionFixture } from "../src/test-support/session-fixture.js";
 
 function transportMessages(
   result: OperatorSessionCoordinationResult,
@@ -46,33 +42,30 @@ function projectionSession(
 }
 
 describe("OperatorSessionCoordination", () => {
-  let database: DatabaseService;
-  let sessionStore: SessionStore;
-  let workingDirectory: string;
+  let database: ReturnType<typeof createSessionFixture>["database"];
+  let fixture: ReturnType<typeof createSessionFixture>;
+  let authority: SessionAuthority;
 
   beforeEach(() => {
-    workingDirectory = mkdtempSync(join(tmpdir(), "cuecommx-operator-session-"));
-    database = new DatabaseService({
-      dbPath: join(workingDirectory, "cuecommx.db"),
-    });
-    sessionStore = new SessionStore();
+    fixture = createSessionFixture();
+    ({ database } = fixture);
+    authority = new SessionAuthority(fixture.database, fixture.sessionStore);
   });
 
   afterEach(() => {
-    database.close();
-    rmSync(workingDirectory, { recursive: true, force: true });
+    fixture.dispose();
   });
 
   function createCoordinator(): OperatorSessionCoordination {
     return new OperatorSessionCoordination({
       database,
       maxUsers: 30,
-      sessionStore,
+      sessionResolver: authority,
     });
   }
 
   function createSessionToken(userId: string): string {
-    return sessionStore.createSession(userId).token;
+    return fixture.tokenFor(userId);
   }
 
   function attach(
