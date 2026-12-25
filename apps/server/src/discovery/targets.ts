@@ -2,7 +2,7 @@ import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 
 import type { DiscoveryMdns, DiscoveryResponse, DiscoveryTarget } from "@cuecommx/protocol";
 
-import type { CueCommXConfig } from "../config.js";
+import type { CoreCueCommXConfig } from "../config.js";
 
 export interface BuildDiscoveryResponseOptions {
   headersHost?: string;
@@ -69,7 +69,7 @@ function collectLanHosts(
 }
 
 export function resolveMediaAnnouncedHost(
-  config: CueCommXConfig,
+  config: CoreCueCommXConfig,
   networkInterfacesMap: Record<string, NetworkInterfaceInfo[] | undefined> = networkInterfaces(),
 ): string | undefined {
   if (config.announcedIp) {
@@ -84,7 +84,7 @@ export function resolveMediaAnnouncedHost(
 }
 
 export function buildDiscoveryResponse(
-  config: CueCommXConfig,
+  config: CoreCueCommXConfig,
   options: BuildDiscoveryResponseOptions = {},
 ): DiscoveryResponse {
   const protocol = options.protocol === "https" ? "https" : "http";

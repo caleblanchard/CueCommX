@@ -1,36 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { buildOscConfig, OscService } from "./service.js";
+import { OscService } from "./service.js";
 
 describe("OscService", () => {
-  describe("buildOscConfig", () => {
-    it("returns default config when env vars absent", () => {
-      const config = buildOscConfig({});
-      expect(config.enabled).toBe(false);
-      expect(config.listenPort).toBe(8765);
-      expect(config.sendHost).toBe("127.0.0.1");
-      expect(config.sendPort).toBe(9000);
-    });
-
-    it("parses env vars correctly", () => {
-      const config = buildOscConfig({
-        CUECOMMX_OSC_ENABLED: "true",
-        CUECOMMX_OSC_LISTEN_PORT: "7000",
-        CUECOMMX_OSC_SEND_HOST: "192.168.1.50",
-        CUECOMMX_OSC_SEND_PORT: "9999",
-      });
-      expect(config.enabled).toBe(true);
-      expect(config.listenPort).toBe(7000);
-      expect(config.sendHost).toBe("192.168.1.50");
-      expect(config.sendPort).toBe(9999);
-    });
-
-    it("treats 'false' as disabled", () => {
-      const config = buildOscConfig({ CUECOMMX_OSC_ENABLED: "false" });
-      expect(config.enabled).toBe(false);
-    });
-  });
-
   describe("OscService (disabled)", () => {
     it("does not start when disabled", () => {
       const service = new OscService({

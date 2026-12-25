@@ -1,41 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildGpioConfig, GpioService } from "./service.js";
-
-describe("buildGpioConfig", () => {
-  it("defaults to disabled/none", () => {
-    const config = buildGpioConfig({});
-    expect(config.enabled).toBe(false);
-    expect(config.provider).toBe("none");
-    expect(config.pins).toEqual([]);
-  });
-
-  it("parses enabled + hid provider", () => {
-    const config = buildGpioConfig({
-      CUECOMMX_GPIO_ENABLED: "true",
-      CUECOMMX_GPIO_PROVIDER: "hid",
-    });
-    expect(config.enabled).toBe(true);
-    expect(config.provider).toBe("hid");
-  });
-
-  it("parses pin config from JSON env var", () => {
-    const pins = [
-      { pinId: "btn-1", label: "PTT", direction: "input", action: { type: "ptt:start", channelId: "ch-1" } },
-    ];
-    const config = buildGpioConfig({
-      CUECOMMX_GPIO_ENABLED: "true",
-      CUECOMMX_GPIO_CONFIG: JSON.stringify(pins),
-    });
-    expect(config.pins).toHaveLength(1);
-    expect(config.pins[0].label).toBe("PTT");
-  });
-
-  it("ignores malformed JSON in CUECOMMX_GPIO_CONFIG", () => {
-    const config = buildGpioConfig({ CUECOMMX_GPIO_CONFIG: "NOT_VALID_JSON" });
-    expect(config.pins).toEqual([]);
-  });
-});
+import { GpioService } from "./service.js";
 
 describe("GpioService", () => {
   it("is not running when disabled", async () => {

@@ -1,11 +1,6 @@
 import { Client, Server } from "node-osc";
 
-export interface OscConfig {
-  enabled: boolean;
-  listenPort: number;
-  sendHost: string;
-  sendPort: number;
-}
+import type { OscConfig } from "../config.js";
 
 export interface OscCallbacks {
   onMuteUser?: (userId: string, muted: boolean) => void;
@@ -149,13 +144,4 @@ export class OscService {
       return;
     }
   }
-}
-
-export function buildOscConfig(env: NodeJS.ProcessEnv): OscConfig {
-  return {
-    enabled: env.CUECOMMX_OSC_ENABLED === "true",
-    listenPort: parseInt(env.CUECOMMX_OSC_LISTEN_PORT ?? "8765", 10),
-    sendHost: env.CUECOMMX_OSC_SEND_HOST ?? "127.0.0.1",
-    sendPort: parseInt(env.CUECOMMX_OSC_SEND_PORT ?? "9000", 10),
-  };
 }

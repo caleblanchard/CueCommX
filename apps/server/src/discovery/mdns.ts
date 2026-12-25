@@ -2,7 +2,7 @@ import { Bonjour, type ServiceConfig } from "bonjour-service";
 
 import { PROTOCOL_VERSION, type DiscoveryMdns } from "@cuecommx/protocol";
 
-import type { CueCommXConfig } from "../config.js";
+import type { CoreCueCommXConfig } from "../config.js";
 
 const SERVICE_TYPE = "cuecommx";
 const SERVICE_TYPE_LABEL = "_cuecommx._tcp";
@@ -25,7 +25,7 @@ export interface MdnsAdvertiser {
 
 export interface CueCommXMdnsAdvertiserOptions {
   bonjourFactory?: () => BonjourLike;
-  config: CueCommXConfig;
+  config: CoreCueCommXConfig;
 }
 
 export class CueCommXMdnsAdvertiser implements MdnsAdvertiser {

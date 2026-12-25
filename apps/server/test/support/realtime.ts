@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import type { WebSocket } from "ws";
 
-import type { CueCommXConfig } from "../../src/config.js";
+import type { CoreCueCommXConfig } from "../../src/config.js";
 
 export interface CollectedMessage {
   payload?: unknown;
@@ -11,8 +11,8 @@ export interface CollectedMessage {
 
 export function buildTestConfig(
   workingDirectory: string,
-  overrides: Partial<CueCommXConfig> = {},
-): CueCommXConfig {
+  overrides: Partial<CoreCueCommXConfig> = {},
+): CoreCueCommXConfig {
   return {
     announcedIp: undefined,
     dataDir: workingDirectory,
