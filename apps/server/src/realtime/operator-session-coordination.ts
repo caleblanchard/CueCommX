@@ -699,6 +699,7 @@ export class OperatorSessionCoordination {
       steps.push({
         adapter: "transport",
         code: CloseCodes.notFound,
+        detachReason: "revoked",
         kind: "disconnect",
         reason: "Session user was removed.",
         sessionToken,
@@ -747,6 +748,7 @@ export class OperatorSessionCoordination {
         steps.push({
           adapter: "transport",
           code: code === "capacity-reached" ? CloseCodes.capacityReached : CloseCodes.unauthorized,
+          detachReason: "revoked",
           kind: "disconnect",
           reason: code === "capacity-reached" ? "Server at capacity" : "Unauthorized",
           sessionToken,

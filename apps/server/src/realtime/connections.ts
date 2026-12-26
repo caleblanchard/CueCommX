@@ -1,9 +1,34 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
-import type { WebSocket } from "ws";
+import type { ServerSignalingMessage } from "@cuecommx/protocol";
+import { WebSocket } from "ws";
 
 import type { OperatorSessionDetachReason } from "./types.js";
+
+const MAX_CLOSE_REASON_BYTES = 123;
+
+export function sendWebSocketMessage(socket: WebSocket, message: ServerSignalingMessage): void {
+  if (socket.readyState !== WebSocket.OPEN) {
+    return;
+  }
+
+  socket.send(JSON.stringify(message));
+}
+
+export function sendWebSocketClose(socket: WebSocket, code: number, reason: string): void {
+  let truncated = "";
+  let bytes = 0;
+  for (const char of reason) {
+    const charBytes = Buffer.byteLength(char, "utf8");
+    if (bytes + charBytes > MAX_CLOSE_REASON_BYTES) {
+      break;
+    }
+    truncated += char;
+    bytes += charBytes;
+  }
+  socket.close(code, truncated);
+}
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 
@@ -59,6 +84,11 @@ export async function resolveMediaHost(host: string): Promise<string> {
   }
 }
 
+export interface DeliveryFallback {
+  sessionToken: string;
+  socket: WebSocket;
+}
+
 export class ConnectionRegistry {
   private readonly connections = new Map<WebSocket, ConnectionRecord>();
 
@@ -111,9 +141,16 @@ export class ConnectionRegistry {
     return undefined;
   }
 
+  setDetachReason(socket: WebSocket, detachReason: OperatorSessionDetachReason): void {
+    const connection = this.connections.get(socket);
+    if (connection?.sessionToken) {
+      connection.detachReason = detachReason;
+    }
+  }
+
   socketsForSession(
     sessionToken: string,
-    authContext?: { sessionToken: string; socket: WebSocket },
+    fallback?: DeliveryFallback,
   ): WebSocket[] {
     const sockets = [...this.connections.values()]
       .filter((connection) => connection.sessionToken === sessionToken)
@@ -123,11 +160,17 @@ export class ConnectionRegistry {
       return sockets;
     }
 
-    if (authContext?.sessionToken === sessionToken) {
-      return [authContext.socket];
+    if (fallback?.sessionToken === sessionToken) {
+      return [fallback.socket];
     }
 
     return [];
+  }
+
+  broadcast(message: ServerSignalingMessage): void {
+    for (const connection of this.authenticated()) {
+      sendWebSocketMessage(connection.socket, message);
+    }
   }
 
   startHeartbeat(): void {

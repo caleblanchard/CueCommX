@@ -11,8 +11,17 @@ import type {
 
 import type { SessionResolver } from "../auth/session-authority.js";
 import type { DatabaseService } from "../db/database.js";
+import type { OscService } from "../osc/service.js";
+import type { RecordingService } from "../recording/service.js";
 
 import type { StepBuilder } from "./steps.js";
+
+export interface OutcomeAdapters {
+  readonly database: DatabaseService;
+  readonly onStateChange?: () => void;
+  readonly oscService?: OscService;
+  readonly recordingService?: RecordingService;
+}
 
 export type RejectionCode =
   | "capacity-reached"
@@ -81,7 +90,14 @@ export interface IFBState {
 }
 
 export type TransportStep =
-  | { adapter: "transport"; kind: "disconnect"; code: number; reason: string; sessionToken: string }
+  | {
+      adapter: "transport";
+      detachReason?: OperatorSessionDetachReason;
+      kind: "disconnect";
+      code: number;
+      reason: string;
+      sessionToken: string;
+    }
   | { adapter: "transport"; kind: "send"; message: ServerSignalingMessage; sessionToken: string };
 
 export type TransportSendStep = Extract<TransportStep, { kind: "send" }>;
