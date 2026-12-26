@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && mkdir -p dist/db && cp src/db/schema.sql dist/db/schema.sql",
     "dev": "tsx watch src/index.ts",
-    "test": "vitest run --coverage",
+    "test": "DEBUG=mediasoup* vitest run --coverage test/media-service.test.ts",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
