@@ -108,44 +108,113 @@ export function createJsonMessageCollector(socket: WebSocket, defaultTimeoutMs: 
   };
 }
 
+interface BufferedMessage {
+  payload?: unknown;
+  type: string;
+}
+
+interface BufferedMessageQueue {
+  messages: BufferedMessage[];
+  waiters: Array<{
+    reject: (error: Error) => void;
+    resolve: (message: BufferedMessage) => void;
+    timer: ReturnType<typeof setTimeout>;
+    type: string;
+  }>;
+}
+
+const bufferedMessageQueues = new WeakMap<WebSocket, BufferedMessageQueue>();
+
+function errorMessage(message: BufferedMessage, waitingFor: string): Error {
+  return new Error(`Received signal:error while waiting for "${waitingFor}": ${JSON.stringify(message.payload)}`);
+}
+
+/**
+ * Buffers every message on a socket so frames arriving together or between waits
+ * are never dropped while a waiter is being replaced.
+ */
+export function attachMessageBuffer(socket: WebSocket): BufferedMessageQueue {
+  const existing = bufferedMessageQueues.get(socket);
+  if (existing) {
+    return existing;
+  }
+
+  const queue: BufferedMessageQueue = { messages: [], waiters: [] };
+  bufferedMessageQueues.set(socket, queue);
+
+  socket.on("message", (data: Buffer | string) => {
+    const parsed = JSON.parse(data.toString()) as BufferedMessage;
+    const waiterIndex = queue.waiters.findIndex((waiter) => waiter.type === parsed.type);
+
+    if (waiterIndex !== -1) {
+      const [waiter] = queue.waiters.splice(waiterIndex, 1);
+
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(parsed);
+      }
+
+      return;
+    }
+
+    if (parsed.type === "signal:error" && queue.waiters.length > 0) {
+      const [waiter] = queue.waiters.splice(0, 1);
+
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.reject(errorMessage(parsed, waiter.type));
+      }
+
+      return;
+    }
+
+    queue.messages.push(parsed);
+  });
+
+  return queue;
+}
+
 export async function waitForJsonMessage<T>(
   socket: WebSocket,
   type: string,
   timeoutMs: number = 15_000,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
+  const queue = attachMessageBuffer(socket);
+  const matchingIndex = queue.messages.findIndex((message) => message.type === type);
 
-  while (true) {
-    const remainingMs = deadline - Date.now();
+  if (matchingIndex !== -1) {
+    const [message] = queue.messages.splice(matchingIndex, 1);
 
-    if (remainingMs <= 0) {
-      throw new Error(`Timed out waiting for websocket message "${type}".`);
+    if (!message) {
+      throw new Error(`Queued websocket message "${type}" was missing.`);
     }
 
-    const payload = await new Promise<Buffer>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        socket.off("message", handleMessage);
-        reject(new Error(`Timed out waiting for websocket message "${type}".`));
-      }, remainingMs);
-
-      function handleMessage(data: Buffer): void {
-        clearTimeout(timer);
-        socket.off("message", handleMessage);
-        resolve(data);
-      }
-
-      socket.on("message", handleMessage);
-    });
-    const parsed = JSON.parse(payload.toString()) as { payload?: unknown; type: string };
-
-    if (parsed.type === type) {
-      return parsed as T;
-    }
-
-    if (parsed.type === "signal:error") {
-      throw new Error(`Received signal:error while waiting for "${type}": ${JSON.stringify(parsed.payload)}`);
-    }
+    return message as T;
   }
+
+  const nextError = queue.messages[0];
+  if (nextError?.type === "signal:error") {
+    throw errorMessage(nextError, type);
+  }
+
+  return await new Promise<T>((resolve, reject) => {
+    const waiter = {
+      reject,
+      resolve: (message: BufferedMessage) => resolve(message as T),
+      timer: setTimeout(() => {
+        const index = queue.waiters.indexOf(waiter);
+
+        if (index !== -1) {
+          queue.waiters.splice(index, 1);
+        }
+
+        reject(new Error(`Timed out waiting for websocket message "${type}".`));
+      }, timeoutMs),
+      type,
+    };
+
+    queue.waiters.push(waiter);
+  });
 }
 
 export async function withTimeout<T>(
