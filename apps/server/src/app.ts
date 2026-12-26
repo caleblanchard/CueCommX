@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { randomBytes } from "node:crypto";
 import type { Server as HttpServer } from "node:http";
 import type { Server as HttpsServer } from "node:https";
 import { fileURLToPath } from "node:url";
@@ -31,7 +30,11 @@ import {
 import { hashPin, verifyPin } from "./auth/pin.js";
 import { SessionAuthority } from "./auth/session-authority.js";
 import { SessionStore } from "./auth/session-store.js";
-import type { CueCommXConfig } from "./config.js";
+import {
+  defaultIntegrationConfig,
+  type CreateAppConfig,
+  type CueCommXConfig,
+} from "./config.js";
 import { DatabaseService } from "./db/database.js";
 import { bearerToken, createSessionGuard, sessionOf } from "./http/session-guard.js";
 import { createFailureResponse } from "./http/responses.js";
@@ -41,8 +44,8 @@ import {
 } from "./discovery/mdns.js";
 import { buildDiscoveryResponse, resolveMediaAnnouncedHost } from "./discovery/targets.js";
 import { CueCommXMediaService, type RealtimeMediaService } from "./media/service.js";
-import { buildOscConfig, OscService } from "./osc/service.js";
-import { buildGpioConfig, GpioService } from "./gpio/service.js";
+import { OscService } from "./osc/service.js";
+import { GpioService } from "./gpio/service.js";
 import { RecordingService } from "./recording/service.js";
 import { RealtimeService } from "./realtime/service.js";
 import { TallyService } from "./tally/service.js";
@@ -50,7 +53,7 @@ import { TallyService } from "./tally/service.js";
 const SERVER_VERSION = "0.1.0";
 
 export interface CreateAppOptions {
-  config: CueCommXConfig;
+  config: CreateAppConfig;
   adminUiDistPath?: string;
   database?: DatabaseService;
   mediaService?: RealtimeMediaService;
@@ -143,29 +146,33 @@ function normalizeHostname(hostname: string): string {
 }
 
 export function createApp(options: CreateAppOptions) {
-  const database = options.database ?? new DatabaseService({ dbPath: options.config.dbPath });
+  const config: CueCommXConfig = {
+    ...options.config,
+    integrations: options.config.integrations ?? defaultIntegrationConfig,
+  };
+  const database = options.database ?? new DatabaseService({ dbPath: config.dbPath });
   const sessionStore = options.sessionStore ?? new SessionStore();
   const sessionAuthority = new SessionAuthority(database, sessionStore);
   const startTime = options.startTime ?? Date.now();
   const webClientDistPath = resolveStaticBundlePath(options.webClientDistPath, "../../web-client/dist");
   const adminUiDistPath = resolveStaticBundlePath(options.adminUiDistPath, "../../admin-ui/dist");
-  const mediaAnnouncedHost = resolveMediaAnnouncedHost(options.config);
+  const mediaAnnouncedHost = resolveMediaAnnouncedHost(config);
   let realtimeService: RealtimeService;
   const mdnsAdvertiser =
     options.mdnsAdvertiser ??
     new CueCommXMdnsAdvertiser({
-      config: options.config,
+      config,
     });
   const mediaService =
     options.mediaService ??
     new CueCommXMediaService({
       announcedIp: mediaAnnouncedHost,
-      logLevel: options.config.logLevel,
+      logLevel: config.logLevel,
       onWorkerDied: async () => {
         await realtimeService.disconnectAllUsers("CueCommX media worker restarted. Reconnect the client.");
       },
-      rtcMaxPort: options.config.rtcMaxPort,
-      rtcMinPort: options.config.rtcMinPort,
+      rtcMaxPort: config.rtcMaxPort,
+      rtcMinPort: config.rtcMinPort,
     });
 
   const recordingService = new RecordingService({
@@ -174,36 +181,24 @@ export function createApp(options: CreateAppOptions) {
     },
   });
 
-  const oscConfig = buildOscConfig(process.env);
-  const oscService = new OscService(oscConfig);
+  const integrations = config.integrations;
+  const oscService = new OscService(integrations.osc);
 
-  const gpioConfig = buildGpioConfig(process.env);
-  const gpioService = new GpioService(gpioConfig);
+  const gpioService = new GpioService(integrations.gpio);
 
-  const streamDeckApiKey =
-    process.env.CUECOMMX_STREAMDECK_API_KEY ?? randomBytes(16).toString("hex");
+  const streamDeckApiKey = integrations.streamDeck.apiKey;
 
   const sseClients = new Set<{ write: (data: string) => void }>();
 
-  const tallyEnabled =
-    process.env.CUECOMMX_TALLY_OBS_ENABLED === "true" ||
-    process.env.CUECOMMX_TALLY_TSL_ENABLED === "true";
-
-  const tallyService = tallyEnabled
-    ? new TallyService({
-        obsEnabled: process.env.CUECOMMX_TALLY_OBS_ENABLED === "true",
-        obsUrl: process.env.CUECOMMX_TALLY_OBS_URL ?? "ws://localhost:4455",
-        obsPassword: process.env.CUECOMMX_TALLY_OBS_PASSWORD ?? "",
-        tslEnabled: process.env.CUECOMMX_TALLY_TSL_ENABLED === "true",
-        tslListenPort: process.env.CUECOMMX_TALLY_TSL_PORT
-          ? Number(process.env.CUECOMMX_TALLY_TSL_PORT)
-          : 8900,
-      })
-    : undefined;
+  const tallyConfig = integrations.tally;
+  const tallyService =
+    tallyConfig.obsEnabled || tallyConfig.tslEnabled
+      ? new TallyService(tallyConfig)
+      : undefined;
 
   realtimeService = new RealtimeService({
     database,
-    maxUsers: options.config.maxUsers,
+    maxUsers: config.maxUsers,
     mediaService,
     oscService,
     recordingService,
@@ -244,11 +239,6 @@ export function createApp(options: CreateAppOptions) {
     oscService.start();
     void gpioService.start();
 
-    if (!process.env.CUECOMMX_STREAMDECK_API_KEY) {
-      console.log(`[StreamDeck] Auto-generated API key: ${streamDeckApiKey}`);
-      console.log(`[StreamDeck] Set CUECOMMX_STREAMDECK_API_KEY to use a persistent key.`);
-    }
-
     configuredApp.addHook("onClose", async () => {
       await mdnsAdvertiser.stop();
       await recordingService.closeAll();
@@ -261,9 +251,9 @@ export function createApp(options: CreateAppOptions) {
       database.close();
     });
 
-    const primaryHost = options.config.primaryHost;
+    const primaryHost = config.primaryHost;
 
-    if (options.config.tls && primaryHost) {
+    if (config.tls && primaryHost) {
       configuredApp.addHook("onRequest", async (request, reply) => {
         const requestHost = request.hostname;
 
@@ -275,7 +265,7 @@ export function createApp(options: CreateAppOptions) {
           return;
         }
 
-        const port = options.config.httpsPort === 443 ? "" : `:${options.config.httpsPort}`;
+        const port = config.httpsPort === 443 ? "" : `:${config.httpsPort}`;
 
         await reply
           .code(308)
@@ -286,11 +276,11 @@ export function createApp(options: CreateAppOptions) {
 
     configuredApp.get("/api/status", async () => {
       const response: StatusResponse = {
-        name: options.config.serverName,
+        name: config.serverName,
         version: SERVER_VERSION,
         uptime: Math.floor((Date.now() - startTime) / 1000),
         connectedUsers: realtimeService.getConnectedUsersCount(),
-        maxUsers: options.config.maxUsers,
+        maxUsers: config.maxUsers,
         channels: database.getChannelCount(),
         needsAdminSetup: !database.hasAdminUser(),
         protocolVersion: PROTOCOL_VERSION,
@@ -301,7 +291,7 @@ export function createApp(options: CreateAppOptions) {
 
     configuredApp.get("/api/discovery", async (request) =>
       DiscoveryResponseSchema.parse(
-        buildDiscoveryResponse(options.config, {
+        buildDiscoveryResponse(config, {
           headersHost: request.headers.host,
           mdns: mdnsAdvertiser.getStatus(),
           protocol: request.protocol,
@@ -311,19 +301,15 @@ export function createApp(options: CreateAppOptions) {
 
     configuredApp.get("/api/channels", async () => database.listChannels());
 
-    configuredApp.get("/api/tally/status", { preHandler: guard("admin") }, async (request, reply) => {
-      return {
-        sources: tallyService?.getSources() ?? [],
-        config: {
-          obsEnabled: process.env.CUECOMMX_TALLY_OBS_ENABLED === "true",
-          obsUrl: process.env.CUECOMMX_TALLY_OBS_URL ?? "ws://localhost:4455",
-          tslEnabled: process.env.CUECOMMX_TALLY_TSL_ENABLED === "true",
-          tslListenPort: process.env.CUECOMMX_TALLY_TSL_PORT
-            ? Number(process.env.CUECOMMX_TALLY_TSL_PORT)
-            : 8900,
-        },
-      };
-    });
+    configuredApp.get("/api/tally/status", { preHandler: guard("admin") }, async () => ({
+      sources: tallyService?.getSources() ?? [],
+      config: {
+        obsEnabled: tallyConfig.obsEnabled,
+        obsUrl: tallyConfig.obsUrl,
+        tslEnabled: tallyConfig.tslEnabled,
+        tslListenPort: tallyConfig.tslListenPort,
+      },
+    }));
 
     configuredApp.post("/api/auth/setup-admin", async (request, reply) => {
       const parsed = SetupAdminRequestSchema.safeParse(request.body);
@@ -614,7 +600,7 @@ export function createApp(options: CreateAppOptions) {
           );
       }
 
-      if (database.getChannelCount() >= options.config.maxChannels) {
+      if (database.getChannelCount() >= config.maxChannels) {
         return reply
           .code(409)
           .send(

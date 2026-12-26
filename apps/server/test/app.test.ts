@@ -9,7 +9,7 @@ import { WebSocket } from "ws";
 
 import { hashPin } from "../src/auth/pin.js";
 import { createApp } from "../src/app.js";
-import type { CueCommXConfig } from "../src/config.js";
+import type { CoreCueCommXConfig } from "../src/config.js";
 import { DatabaseService } from "../src/db/database.js";
 import type { RealtimeMediaService } from "../src/media/service.js";
 import {
@@ -35,7 +35,7 @@ describe("createApp", () => {
     rmSync(workingDirectory, { recursive: true, force: true });
   });
 
-  const createTestApp = (overrides: Partial<CueCommXConfig> = {}) =>
+  const createTestApp = (overrides: Partial<CoreCueCommXConfig> = {}) =>
     createApp({
       config: {
         serverName: "Main Church",

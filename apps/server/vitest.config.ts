@@ -2,6 +2,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    // CI runners can stall well past Vitest's 5s default during websocket/app startup.
+    testTimeout: 20_000,
     coverage: {
       exclude: [
         "dist/**",

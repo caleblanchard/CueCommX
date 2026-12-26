@@ -20,11 +20,16 @@ _Avoid_: signaling, realtime coordination
 The shared mapping between CueCommX protocol media types and the mediasoup transport types used to set up Operator session audio. Lives in `@cuecommx/core`; the web and mobile operator clients cross the same interface.
 _Avoid_: media controller mapping, mediasoup adapter
 
+**Integration configuration**:
+The resolved `CUECOMMX_*` settings for OSC, GPIO, Tally, and StreamDeck adapters, parsed once in `apps/server/src/config.ts` and carried on `CueCommXConfig`.
+_Avoid_: env parsing in app wiring, build*Config helpers
+
 ## Relationships
 
 - **Operator-session coordination** reads and updates **Operator session** state
 - **Channel chat** shares transport with **Operator-session coordination** but remains a sibling concern
 - Both operator clients cross **Media wire translation** when establishing Operator session audio
+- **Integration configuration** supplies the OSC, GPIO, Tally, and StreamDeck adapters wired into **Operator-session coordination**
 
 ## Example dialogue
 

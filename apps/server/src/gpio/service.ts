@@ -1,5 +1,12 @@
+import type {
+  GpioConfig,
+  GpioInputAction,
+  GpioOutputTrigger,
+  GpioPinConfig,
+} from "../config.js";
+
 /**
- * GPIO Integration Service
+ * GPIO Integration adapter
  *
  * Provides an abstraction layer for hardware GPIO (General Purpose Input/Output)
  * devices. Inputs can trigger intercom actions (PTT, call signal, all-page).
@@ -9,39 +16,9 @@
  *  - "none"    : No hardware (default). Config and API are available but inactive.
  *  - "hid"     : USB HID devices via node-hid (dynamically imported if available).
  *
- * Environment variables:
- *  CUECOMMX_GPIO_ENABLED       "true" to enable
- *  CUECOMMX_GPIO_PROVIDER      "none" | "hid" (default: "none")
- *  CUECOMMX_GPIO_CONFIG        JSON string with pin/button mappings
+ * GpioConfig is resolved from CUECOMMX_GPIO_* environment variables by
+ * Integration configuration in config.ts.
  */
-
-export type GpioInputAction =
-  | { type: "ptt:start"; channelId: string }
-  | { type: "ptt:stop"; channelId: string }
-  | { type: "call:signal"; channelId: string }
-  | { type: "allpage:start" }
-  | { type: "allpage:stop" };
-
-export type GpioOutputTrigger =
-  | { type: "user:online"; userId?: string }
-  | { type: "channel:active"; channelId?: string }
-  | { type: "allpage:active" };
-
-export interface GpioPinConfig {
-  pinId: string;
-  label: string;
-  direction: "input" | "output";
-  /** For inputs: what action to trigger */
-  action?: GpioInputAction;
-  /** For outputs: what state change drives this output */
-  trigger?: GpioOutputTrigger;
-}
-
-export interface GpioConfig {
-  enabled: boolean;
-  provider: "none" | "hid";
-  pins: GpioPinConfig[];
-}
 
 export interface GpioCallbacks {
   onInputAction?: (action: GpioInputAction) => void;
@@ -152,23 +129,4 @@ export class GpioService {
     const outputs = this.config.pins.filter((p) => p.direction === "output");
     console.log(`[GPIO] ${inputs.length} input pin(s), ${outputs.length} output pin(s) configured`);
   }
-}
-
-export function buildGpioConfig(env: NodeJS.ProcessEnv): GpioConfig {
-  const enabled = env.CUECOMMX_GPIO_ENABLED === "true";
-  const provider = (env.CUECOMMX_GPIO_PROVIDER as GpioConfig["provider"]) ?? "none";
-
-  let pins: GpioPinConfig[] = [];
-  if (env.CUECOMMX_GPIO_CONFIG) {
-    try {
-      const parsed: unknown = JSON.parse(env.CUECOMMX_GPIO_CONFIG);
-      if (Array.isArray(parsed)) {
-        pins = parsed as GpioPinConfig[];
-      }
-    } catch {
-      console.warn("[GPIO] Invalid CUECOMMX_GPIO_CONFIG JSON, using empty pin list.");
-    }
-  }
-
-  return { enabled, provider, pins };
 }

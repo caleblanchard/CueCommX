@@ -3,15 +3,8 @@ import { EventEmitter } from "node:events";
 
 import OBSWebSocket from "obs-websocket-js";
 
+import type { TallyConfig } from "../config.js";
 import type { TallySourceState } from "@cuecommx/protocol";
-
-export interface TallyConfig {
-  obsEnabled: boolean;
-  obsUrl: string;
-  obsPassword: string;
-  tslEnabled: boolean;
-  tslListenPort: number;
-}
 
 export interface TallyServiceEvents {
   update: [sources: TallySourceState[]];

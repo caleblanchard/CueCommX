@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { TallyService, type TallyConfig } from "./service.js";
+import { TallyService } from "./service.js";
+import type { TallyConfig } from "../config.js";
 import type { TallySourceState } from "@cuecommx/protocol";
 
 const baseConfig: TallyConfig = {
