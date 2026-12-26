@@ -626,6 +626,7 @@ export class RealtimeService {
   private async handleMessage(connection: ConnectionRecord, payload: RawData): Promise<void> {
     try {
       const parsed = parseClientSignalingMessage(JSON.parse(payload.toString()));
+      console.log(`[DIAG realtime] recv ${parsed.type}`);
 
       if (parsed.type === "session:authenticate") {
         await this.handleSessionAuthenticate(connection, parsed.payload.sessionToken);
@@ -910,6 +911,7 @@ export class RealtimeService {
   }
 
   private sendMessage(socket: WebSocket, message: ServerSignalingMessage): void {
+    console.log(`[DIAG realtime] send ${message.type} readyState=${socket.readyState}`);
     if (socket.readyState !== WebSocket.OPEN) {
       return;
     }
