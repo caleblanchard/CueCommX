@@ -11,6 +11,7 @@ import type {
   RejectionCode,
   TransportSendStep,
 } from "./types.js";
+import { CloseCodes } from "./close-codes.js";
 import { buildSignalError } from "./signal-error.js";
 
 type MediaRoutingCoordinationStep = Extract<OperatorSessionCoordinationStep, { adapter: "media-routing" }>;
@@ -119,15 +120,27 @@ export class MediaRoutingModule {
     sessionToken: string,
     requestId?: string,
   ): OperatorSessionCoordinationResult {
+    const steps: OperatorSessionCoordinationStep[] = [{
+      adapter: "transport",
+      kind: "send",
+      sessionToken,
+      message: buildSignalError(code, message, requestId),
+    }];
+
+    if (code === "media-error") {
+      steps.push({
+        adapter: "transport",
+        kind: "disconnect",
+        sessionToken,
+        code: CloseCodes.mediaFailure,
+        reason: message,
+      });
+    }
+
     return {
       decision: "rejected",
       rejection: { code, message },
-      steps: [{
-        adapter: "transport",
-        kind: "send",
-        sessionToken,
-        message: buildSignalError(code, message, requestId),
-      }],
+      steps,
     };
   }
 }

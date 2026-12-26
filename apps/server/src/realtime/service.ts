@@ -15,10 +15,7 @@ import {
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
 import type { SessionResolver } from "../auth/session-authority.js";
-import { DatabaseService } from "../db/database.js";
 import type { MediaRequestMessage, RealtimeMediaService } from "../media/service.js";
-import type { OscService } from "../osc/service.js";
-import type { RecordingService } from "../recording/service.js";
 import type { TallyService } from "../tally/service.js";
 
 import { ChannelChatModule } from "./channel-chat.js";
@@ -29,37 +26,31 @@ import {
   isUsableMediaHost,
   parseRequestHost,
   resolveMediaHost,
+  sendWebSocketMessage,
   type ConnectionRecord,
 } from "./connections.js";
 import { MediaRoutingModule } from "./media-routing.js";
 import { OperatorSessionCoordination } from "./operator-session-coordination.js";
+import { OperatorSessionOutcomeDispatcher } from "./outcome-dispatcher.js";
 import type {
   OperatorSessionCommand,
-  OperatorSessionCoordinationResult,
-  OperatorSessionCoordinationStep,
   OperatorSessionDetachReason,
-  OperatorSessionLifecycleChange,
+  OutcomeAdapters,
   RejectionCode,
-  TimerType,
 } from "./types.js";
 import {
-  buildAdminDashboardSnapshot,
   buildStreamDeckPublicState,
   type StreamDeckPublicState,
 } from "./projections.js";
 import { buildSignalError } from "./signal-error.js";
 
-export interface RealtimeServiceOptions {
-  database: DatabaseService;
+export interface RealtimeServiceOptions extends OutcomeAdapters {
   heartbeatIntervalMs?: number;
   maxUsers?: number;
   mediaService?: RealtimeMediaService;
-  oscService?: OscService;
   path?: string;
-  recordingService?: RecordingService;
   sessionResolver: SessionResolver;
   tallyService?: TallyService;
-  onStateChange?: () => void;
 }
 
 const DEFAULT_PATH = "/ws";
@@ -75,16 +66,11 @@ export class RealtimeService {
 
   private readonly mediaRouting: MediaRoutingModule;
 
-  private outcomeQueue: Promise<void> = Promise.resolve();
+  private readonly outcomes: OperatorSessionOutcomeDispatcher;
 
   private readonly path: string;
 
   private readonly server = new WebSocketServer({ noServer: true });
-
-  private readonly timers: Record<TimerType, Map<string, ReturnType<typeof setTimeout>>> = {
-    "direct-call-timeout": new Map(),
-    "signal-expire": new Map(),
-  };
 
   constructor(private readonly options: RealtimeServiceOptions) {
     this.coordination = new OperatorSessionCoordination({
@@ -99,6 +85,15 @@ export class RealtimeService {
     this.connections = new ConnectionRegistry(
       options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
     );
+    this.outcomes = new OperatorSessionOutcomeDispatcher({
+      connections: this.connections,
+      coordination: this.coordination,
+      database: options.database,
+      mediaRouting: this.mediaRouting,
+      onStateChange: options.onStateChange,
+      oscService: options.oscService,
+      recordingService: options.recordingService,
+    });
     this.server.on("connection", (socket: WebSocket, request: IncomingMessage) =>
       this.handleConnection(socket, request),
     );
@@ -119,7 +114,7 @@ export class RealtimeService {
     this.closing = true;
 
     this.connections.stopHeartbeat();
-    this.clearAllTimers();
+    this.outcomes.clearTimers();
 
     const closingConnections = this.connections.values();
 
@@ -131,7 +126,7 @@ export class RealtimeService {
       this.cleanupConnection(connection.socket, "shutdown"),
     ));
     this.connections.clear();
-    await this.outcomeQueue;
+    await this.outcomes.drain();
 
     await new Promise<void>((resolve, reject) => {
       this.server.close((error?: Error) => {
@@ -148,7 +143,7 @@ export class RealtimeService {
   }
 
   async forceMuteUser(userId: string): Promise<void> {
-    await this.enqueueOutcome(() => this.coordination.admin({
+    await this.outcomes.apply(() => this.coordination.admin({
       at: Date.now(),
       command: { type: "force-mute-user", targetUserId: userId },
     }));
@@ -203,14 +198,14 @@ export class RealtimeService {
   }
 
   async refreshAllSessions(): Promise<void> {
-    await this.enqueueOutcome(() => this.coordination.lifecycle({
+    await this.outcomes.apply(() => this.coordination.lifecycle({
       at: Date.now(),
       change: { type: "all.refresh" },
     }));
   }
 
   async refreshUserSessions(userId: string): Promise<void> {
-    await this.enqueueOutcome(() => this.coordination.lifecycle({
+    await this.outcomes.apply(() => this.coordination.lifecycle({
       at: Date.now(),
       change: { type: "user.refresh", userId },
     }));
@@ -239,7 +234,7 @@ export class RealtimeService {
   }
 
   async unlatchChannel(channelId: string): Promise<void> {
-    await this.enqueueOutcome(() => this.coordination.admin({
+    await this.outcomes.apply(() => this.coordination.admin({
       at: Date.now(),
       command: { channelId, type: "unlatch-channel" },
     }));
@@ -250,254 +245,17 @@ export class RealtimeService {
   }
 
   broadcastRecordingState(): void {
-    this.broadcast({
+    this.connections.broadcast({
       type: "recording:state",
       payload: { activeChannelIds: this.getActiveRecordingChannelIds() },
     });
   }
 
   broadcastTallyUpdate(sources: TallySourceState[]): void {
-    this.broadcast({
+    this.connections.broadcast({
       type: "tally:update",
       payload: { sources },
     });
-  }
-
-  private applyAuditStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "audit" }>): void {
-    try {
-      this.options.database.logEvent({
-        channel_id: step.channelId,
-        details: step.details,
-        event_type: step.eventType,
-        user_id: step.userId,
-        username: step.username,
-      });
-    } catch {
-      // never crash
-    }
-  }
-
-  private applyOscStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "osc" }>): void {
-    try {
-      const oscService = this.options.oscService;
-      if (!oscService) {
-        return;
-      }
-
-      switch (step.kind) {
-        case "all-page-start":
-          oscService.notifyAllPageStart(step.username);
-          return;
-        case "all-page-stop":
-          oscService.notifyAllPageStop();
-          return;
-        case "user-online":
-          oscService.notifyUserOnline(step.userId, step.username);
-          return;
-        case "user-offline":
-          oscService.notifyUserOffline(step.userId, step.username);
-          return;
-        case "user-talking":
-          oscService.notifyUserTalking(step.userId, step.channelId);
-          return;
-        case "user-stopped":
-          oscService.notifyUserStopped(step.userId, step.channelIds);
-          return;
-      }
-    } catch {
-      // never crash
-    }
-  }
-
-  private enqueueOutcome(
-    factory: () => OperatorSessionCoordinationResult | undefined,
-    authContext?: { sessionToken: string; socket: WebSocket },
-  ): Promise<void> {
-    const operation = this.outcomeQueue.then(async () => {
-      const result = factory();
-
-      if (!result) {
-        return;
-      }
-
-      await this.applyOutcomeSteps(result, authContext);
-    });
-
-    this.outcomeQueue = operation.then(
-      () => undefined,
-      () => undefined,
-    );
-
-    return operation;
-  }
-
-  private applyStep(
-    step: OperatorSessionCoordinationStep,
-    authContext?: { sessionToken: string; socket: WebSocket },
-  ): void {
-    switch (step.adapter) {
-      case "transport":
-        this.applyTransportStep(step, authContext);
-        return;
-      case "audit":
-        this.applyAuditStep(step);
-        return;
-      case "osc":
-        this.applyOscStep(step);
-        return;
-      case "projection":
-        this.applyProjectionStep(step);
-        return;
-      case "recording":
-        this.applyRecordingStep(step);
-        return;
-      case "timer":
-        this.applyTimerStep(step);
-        return;
-      case "media-routing":
-        // Applied asynchronously by applyOutcomeSteps so media failures can close the session.
-        return;
-    }
-  }
-
-  private async applyOutcomeSteps(
-    result: OperatorSessionCoordinationResult,
-    authContext?: { sessionToken: string; socket: WebSocket },
-  ): Promise<void> {
-    let mediaFailure: { message: string; sessionToken: string } | undefined;
-
-    for (const step of result.steps) {
-      if (step.adapter !== "media-routing") {
-        this.applyStep(step, authContext);
-        continue;
-      }
-
-      const mediaResult = await this.mediaRouting.applyCoordinationStep(
-        step,
-        (sessionToken) => this.coordination.readMediaRoutingContext(sessionToken),
-      );
-
-      for (const mediaStep of mediaResult.steps) {
-        this.applyStep(mediaStep, authContext);
-      }
-
-      if (mediaResult.rejection?.code === "media-error") {
-        mediaFailure = {
-          message: mediaResult.rejection.message,
-          sessionToken: step.sessionToken,
-        };
-      }
-    }
-
-    if (mediaFailure) {
-      this.closeSessionForMediaFailure(mediaFailure.sessionToken, mediaFailure.message);
-    }
-  }
-
-  private closeSessionForMediaFailure(sessionToken: string, message: string): void {
-    for (const socket of this.connections.socketsForSession(sessionToken)) {
-      socket.close(CloseCodes.mediaFailure, message.slice(0, 123));
-    }
-  }
-
-  private applyProjectionStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "projection" }>): void {
-    if (step.projection === "admin-dashboard") {
-      this.broadcastAdminDashboard();
-      return;
-    }
-
-    try {
-      this.options.onStateChange?.();
-    } catch {
-      // never crash
-    }
-  }
-
-  private applyRecordingStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "recording" }>): void {
-    try {
-      this.options.recordingService?.logTalkEvent(
-        step.mode,
-        step.userId,
-        step.username,
-        step.channelIds,
-      );
-    } catch {
-      // never crash
-    }
-  }
-
-  private applyTimerStep(step: Extract<OperatorSessionCoordinationStep, { adapter: "timer" }>): void {
-    const timerMap = this.timers[step.timerType];
-
-    const existing = timerMap.get(step.key);
-    if (existing) {
-      clearTimeout(existing);
-      timerMap.delete(step.key);
-    }
-
-    if (step.kind === "cancel") {
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      timerMap.delete(step.key);
-      void this.handleInternalLifecycle(step.timerType, step.key).catch((error) => {
-        console.error("[Operator session] Failed to apply timer lifecycle:", error);
-      });
-    }, step.delayMs);
-
-    timerMap.set(step.key, timer);
-  }
-
-  private applyTransportStep(
-    step: Extract<OperatorSessionCoordinationStep, { adapter: "transport" }>,
-    authContext?: { sessionToken: string; socket: WebSocket },
-  ): void {
-    const targetSockets = this.connections.socketsForSession(step.sessionToken, authContext);
-
-    if (step.kind === "disconnect") {
-      for (const socket of targetSockets) {
-        const target = this.connections.get(socket);
-
-        if (target?.sessionToken) {
-          target.detachReason = "revoked";
-        }
-
-        socket.close(step.code, step.reason);
-      }
-      return;
-    }
-
-    for (const socket of targetSockets) {
-      this.sendMessage(socket, step.message);
-    }
-  }
-
-  private broadcastAdminDashboard(): void {
-    const message: ServerSignalingMessage = {
-      type: "admin:dashboard",
-      payload: buildAdminDashboardSnapshot(this.options.database, this.coordination.readProjectionSnapshot()),
-    };
-
-    for (const connection of this.connections.authenticated()) {
-      const role = this.coordination.readSessionSummary(connection.sessionToken)?.role;
-
-      if (role !== "admin" && role !== "operator") {
-        continue;
-      }
-
-      this.sendMessage(connection.socket, message);
-    }
-  }
-
-  private clearAllTimers(): void {
-    for (const timerMap of Object.values(this.timers)) {
-      for (const timer of timerMap.values()) {
-        clearTimeout(timer);
-      }
-
-      timerMap.clear();
-    }
   }
 
   private cleanupConnection(
@@ -551,7 +309,7 @@ export class RealtimeService {
     }
 
     try {
-      await this.enqueueOutcome(() => this.coordination.lifecycle({
+      await this.outcomes.apply(() => this.coordination.lifecycle({
         at: Date.now(),
         change: {
           reason: detachReason,
@@ -599,22 +357,11 @@ export class RealtimeService {
     });
   }
 
-  private async handleInternalLifecycle(timerType: "direct-call-timeout" | "signal-expire", key: string): Promise<void> {
-    const change: OperatorSessionLifecycleChange = timerType === "direct-call-timeout"
-      ? { callId: key, type: "direct-call.timeout" }
-      : { signalId: key, type: "signal.expire" };
-
-    await this.enqueueOutcome(() => this.coordination.lifecycle({
-      at: Date.now(),
-      change,
-    }));
-  }
-
   private async handleMediaRequest(
     sessionToken: string,
     parsed: MediaRequestMessage,
   ): Promise<void> {
-    await this.applyOutcomeSteps(await this.mediaRouting.handleRequest(
+    await this.outcomes.apply(() => this.mediaRouting.handleRequest(
       {
         message: parsed,
         sessionToken,
@@ -655,7 +402,7 @@ export class RealtimeService {
       }
 
       const sessionToken = connection.sessionToken;
-      await this.enqueueOutcome(() => this.coordination.command({
+      await this.outcomes.apply(() => this.coordination.command({
         actorSessionToken: sessionToken,
         at: Date.now(),
         command,
@@ -759,7 +506,7 @@ export class RealtimeService {
       return;
     }
 
-    await this.enqueueOutcome(() => this.chat.command({
+    await this.outcomes.apply(() => this.chat.command({
       actor,
       at: Date.now(),
       channelId: payload.channelId,
@@ -817,7 +564,7 @@ export class RealtimeService {
       return;
     }
 
-    await this.enqueueOutcome(() => {
+    await this.outcomes.apply(() => {
       if (!this.isConnectionActive(connection)) {
         return undefined;
       }
@@ -871,7 +618,7 @@ export class RealtimeService {
   private sendBootstrapState(socket: WebSocket): void {
     const tallySources = this.options.tallyService?.getSources() ?? [];
     if (tallySources.length > 0) {
-      this.sendMessage(socket, {
+      sendWebSocketMessage(socket, {
         type: "tally:update",
         payload: { sources: tallySources },
       });
@@ -879,7 +626,7 @@ export class RealtimeService {
 
     const recordingActiveIds = this.getActiveRecordingChannelIds();
     if (recordingActiveIds.length > 0) {
-      this.sendMessage(socket, {
+      sendWebSocketMessage(socket, {
         type: "recording:state",
         payload: { activeChannelIds: recordingActiveIds },
       });
@@ -887,7 +634,7 @@ export class RealtimeService {
 
     const projection = this.coordination.readProjectionSnapshot();
     if (projection.allPage) {
-      this.sendMessage(socket, {
+      sendWebSocketMessage(socket, {
         type: "allpage:active",
         payload: {
           userId: projection.allPage.userId,
@@ -905,25 +652,11 @@ export class RealtimeService {
     }
 
     for (const step of this.chat.bootstrap(participant)) {
-      this.sendMessage(socket, step.message);
+      sendWebSocketMessage(socket, step.message);
     }
-  }
-
-  private sendMessage(socket: WebSocket, message: ServerSignalingMessage): void {
-    if (socket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
-    socket.send(JSON.stringify(message));
   }
 
   private sendSignalError(target: WebSocket, code: RejectionCode, message: string, requestId?: string): void {
-    this.sendMessage(target, buildSignalError(code, message, requestId));
-  }
-
-  private broadcast(message: ServerSignalingMessage): void {
-    for (const connection of this.connections.authenticated()) {
-      this.sendMessage(connection.socket, message);
-    }
+    sendWebSocketMessage(target, buildSignalError(code, message, requestId));
   }
 }

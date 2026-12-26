@@ -5,6 +5,7 @@ import type {
   RealtimeMediaService,
   TargetedServerMessage,
 } from "../src/media/service.js";
+import { CloseCodes } from "../src/realtime/close-codes.js";
 import { MediaRoutingModule } from "../src/realtime/media-routing.js";
 import type {
   OperatorSessionCoordinationResult,
@@ -216,5 +217,38 @@ describe("MediaRoutingModule", () => {
         requestId: "req-42",
       },
     }]);
+    expect(result.steps.filter((step) => step.adapter === "transport" && step.kind === "disconnect")).toEqual([{
+      adapter: "transport",
+      kind: "disconnect",
+      sessionToken: "sess-1",
+      code: CloseCodes.mediaFailure,
+      reason: "Router unavailable.",
+    }]);
+  });
+
+  it("emits the full media error message on its transport disconnect step", async () => {
+    const module = new MediaRoutingModule({
+      mediaService: {
+        close: async () => undefined,
+        handleRequest: async () => {
+          throw new Error("a".repeat(122) + "€".repeat(10));
+        },
+        refreshSession: async () => [],
+        registerSession: async () => [],
+        unregisterSession: async () => [],
+        updateOperatorState: async () => [],
+      },
+    });
+
+    const result = await module.handleRequest(
+      { message: buildCapabilitiesRequest("req-43"), sessionToken: "sess-1" },
+      () => buildSession(),
+    );
+    const disconnect = result.steps.find(
+      (step): step is Extract<OperatorSessionCoordinationStep, { adapter: "transport"; kind: "disconnect" }> =>
+        step.adapter === "transport" && step.kind === "disconnect",
+    );
+
+    expect(disconnect?.reason).toBe("a".repeat(122) + "€".repeat(10));
   });
 });
