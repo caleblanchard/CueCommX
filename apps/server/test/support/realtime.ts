@@ -136,10 +136,14 @@ export async function waitForJsonMessage<T>(
 
       socket.on("message", handleMessage);
     });
-    const parsed = JSON.parse(payload.toString()) as { type: string };
+    const parsed = JSON.parse(payload.toString()) as { payload?: unknown; type: string };
 
     if (parsed.type === type) {
       return parsed as T;
+    }
+
+    if (parsed.type === "signal:error") {
+      throw new Error(`Received signal:error while waiting for "${type}": ${JSON.stringify(parsed.payload)}`);
     }
   }
 }

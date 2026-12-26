@@ -911,7 +911,7 @@ export class RealtimeService {
   }
 
   private sendMessage(socket: WebSocket, message: ServerSignalingMessage): void {
-    console.log(`[DIAG realtime] send ${message.type} readyState=${socket.readyState}`);
+    console.log(`[DIAG realtime] send ${message.type} readyState=${socket.readyState}${message.type === "signal:error" ? ` payload=${JSON.stringify(message.payload)}` : ""}`);
     if (socket.readyState !== WebSocket.OPEN) {
       return;
     }
