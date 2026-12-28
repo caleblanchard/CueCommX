@@ -3,13 +3,26 @@ import {
   type FormEvent,
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
 
-import { CueCommXRealtimeClient, type RealtimeConnectionState } from "@cuecommx/core";
+import {
+  createOperatorChatUIState,
+  createOperatorProjectionState,
+  CueCommXRealtimeClient,
+  operatorClientReducer,
+  type OperatorBootstrapState,
+  type OperatorChatUIState,
+  type OperatorProjectionState,
+  type OperatorSessionEffect,
+  type OperatorStateUpdate,
+  type RealtimeConnectionState,
+} from "@cuecommx/core";
 import {
   DiscoveryResponseSchema,
   LoginResponseSchema,
@@ -17,14 +30,10 @@ import {
   type AuthSuccessResponse,
   type ChannelInfo,
   type ChannelPermission,
-  type ChatMessagePayload,
   type ConnectionQuality,
   type DiscoveryResponse,
   type GroupInfo,
-  type OperatorState,
   type ServerSignalingMessage,
-  type StatusResponse,
-  type TallySourceState,
 } from "@cuecommx/protocol";
 import {
   type CallSignalType,
@@ -113,24 +122,28 @@ const ThirdPartyNoticesPanel = lazy(
 );
 const ArrangeChannels = lazy(() => import("./components/arrange-channels.js"));
 
-interface ViewState {
+interface WebClientState
+  extends OperatorProjectionState,
+    OperatorChatUIState,
+    OperatorBootstrapState {
   discovery?: DiscoveryResponse;
   error?: string;
   loading: boolean;
   loginError?: string;
   loginPending: boolean;
-  operatorState?: OperatorState;
-  realtimeError?: string;
+  operatorSessionError?: string;
   realtimeState: RealtimeConnectionState;
-  session?: AuthSuccessResponse;
-  status?: StatusResponse;
 }
 
-const initialState: ViewState = {
-  loading: true,
-  loginPending: false,
-  realtimeState: "idle",
-};
+function createWebClientState(): WebClientState {
+  return {
+    ...createOperatorProjectionState(),
+    ...createOperatorChatUIState(),
+    loading: true,
+    loginPending: false,
+    realtimeState: "idle",
+  };
+}
 
 const inputClassName =
   "h-12 w-full rounded-xl border border-input bg-background/70 px-4 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/30";
@@ -242,13 +255,35 @@ export default function App() {
     () => hasStoredPreferredListenChannelIds(persistedPreferencesRaw),
     [persistedPreferencesRaw],
   );
-  const [state, setState] = useState<ViewState>(initialState);
+  const [client, dispatch] = useReducer(operatorClientReducer, {
+    state: createWebClientState(),
+    pendingEffects: [],
+  });
+  const state = client.state;
+  const setState = useCallback(
+    (update: OperatorStateUpdate<WebClientState>) => dispatch({ type: "set", update }),
+    [],
+  );
+  const {
+    groups,
+    onlineUsers,
+    allPageActive,
+    incomingSignals,
+    directCall,
+    incomingCall,
+    ifbState,
+    chatMessages,
+    chatOpen,
+    unreadCounts,
+    recordingActiveIds,
+    tallySources,
+  } = state;
+  const [forceMuteNotice, setForceMuteNotice] = useState<string>();
   const [username, setUsername] = useState("");
   const [pin, setPin] = useState("");
   const [audioArmed, setAudioArmed] = useState(false);
   const [audioBusy, setAudioBusy] = useState(false);
   const [audioError, setAudioError] = useState<string>();
-  const [forceMuteNotice, setForceMuteNotice] = useState<string>();
   const [audioReady, setAudioReady] = useState(false);
   const [inputDevices, setInputDevices] = useState<MediaDeviceOption[]>([]);
   const [selectedInputDeviceId, setSelectedInputDeviceId] = useState(
@@ -291,8 +326,6 @@ export default function App() {
   const mediaControllerRef = useRef<WebMediaController | null>(null);
   const mediaStartingRef = useRef(false);
   const restoredListenPreferencesRef = useRef<string | undefined>(undefined);
-  const [allPageActive, setAllPageActive] = useState<{ userId: string; username: string } | undefined>();
-  const [incomingSignals, setIncomingSignals] = useState<Array<{ signalId: string; signalType: CallSignalType; fromUsername: string; targetChannelId?: string }>>([]);
   const [voxModeChannelIds, setVoxModeChannelIds] = useState<string[]>(persistedPreferences.voxModeChannelIds);
   const [voxSettings, setVoxSettings] = useState<VoxSettings>(persistedPreferences.voxSettings);
   const [channelPans, setChannelPans] = useState<Record<string, number>>(persistedPreferences.channelPans);
@@ -311,45 +344,16 @@ export default function App() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string>();
   const voxDetectorRef = useRef<VoxDetector | null>(null);
-  const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | undefined>(
     persistedPreferences.activeGroupId,
   );
-  const [onlineUsers, setOnlineUsers] = useState<Array<{ id: string; username: string }>>([]);
-  const [directCall, setDirectCall] = useState<{
-    callId: string;
-    peerUserId: string;
-    peerUsername: string;
-    state: "requesting" | "ringing" | "active";
-  } | null>(null);
-  const [incomingCall, setIncomingCall] = useState<{
-    callId: string;
-    fromUserId: string;
-    fromUsername: string;
-  } | null>(null);
-  const [ifbState, setIFBState] = useState<{
-    fromUserId: string;
-    fromUsername: string;
-    duckLevel: number;
-  } | null>(null);
-  const [chatMessages, setChatMessages] = useState<Record<string, Array<{ id: string; channelId: string; userId: string; username: string; text: string; timestamp: number; messageType: "text" | "system" }>>>({});
-  const [chatOpen, setChatOpen] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [noticesOpen, setNoticesOpen] = useState(false);
   const [channelOrder, setChannelOrder] = useState<string[]>([]);
-  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [chatInput, setChatInput] = useState("");
-  const stateRef = useRef(state);
-  const chatOpenRef = useRef(chatOpen);
   const chatEndRef = useRef<HTMLDivElement>(null);
-  const [recordingActiveIds, setRecordingActiveIds] = useState<string[]>([]);
-  const [tallySources, setTallySources] = useState<TallySourceState[]>([]);
 
   const connectionBadge = getConnectionBadge(state.realtimeState);
-  useEffect(() => {
-    stateRef.current = state;
-    chatOpenRef.current = chatOpen;
-  });
   const [liveStatusMessage, setLiveStatusMessage] = useState("");
   const [liveAlertMessage, setLiveAlertMessage] = useState("");
 
@@ -525,26 +529,25 @@ export default function App() {
         }
 
         if (restoredSession) {
-          if (restoredSession.groups) {
-            setGroups(restoredSession.groups);
-          }
-
-          setState({
+          setState((current) => ({
+            ...current,
+            ...(restoredSession.groups ? { groups: restoredSession.groups } : {}),
             discovery,
             loading: false,
             loginPending: false,
             realtimeState: "connecting",
             session: restoredSession,
             status,
-          });
+          }));
         } else {
-          setState({
+          setState((current) => ({
+            ...current,
             discovery,
             loading: false,
             loginPending: false,
             realtimeState: "idle",
             status,
-          });
+          }));
 
           if (storedSession?.username) {
             setUsername(storedSession.username);
@@ -555,12 +558,13 @@ export default function App() {
           return;
         }
 
-        setState({
+        setState((current) => ({
+          ...current,
           error: error instanceof Error ? error.message : "Unknown web client error.",
           loading: false,
           loginPending: false,
           realtimeState: "idle",
-        });
+        }));
       }
     }
 
@@ -602,6 +606,69 @@ export default function App() {
     };
   }, []);
 
+  const interpretWebEffects = useCallback(
+    (effects: readonly OperatorSessionEffect[]) => {
+      for (const effect of effects) {
+        switch (effect.kind) {
+          case "force-muted": {
+            const notice =
+              effect.reason === "channel"
+                ? "An admin unlatched a channel you were talking on."
+                : "An admin has force-muted your microphone.";
+            setForceMuteNotice(notice);
+            setTimeout(() => setForceMuteNotice(undefined), 5000);
+            break;
+          }
+          case "allpage-active":
+            playNotificationSound("allpage");
+            break;
+          case "signal-incoming":
+            playSignalTone(effect.signalType);
+            break;
+          case "direct-incoming":
+            playNotificationSound("directCall");
+            break;
+          case "chat-sound":
+            playNotificationSound("chatMessage");
+            break;
+          case "chat-alert": {
+            const { channelId, text, username } = effect.message;
+            toast(`${effect.channelName}: ${username}`, {
+              description: text.length > 80 ? text.slice(0, 80) + "…" : text,
+              duration: 4000,
+              action: {
+                label: "Open",
+                onClick: () => setState((current) => ({ ...current, chatOpen: channelId })),
+              },
+            });
+            break;
+          }
+          case "session-error":
+            setState((current) => ({ ...current, operatorSessionError: effect.message }));
+            break;
+          case "session-error-clear":
+            setState((current) => ({ ...current, operatorSessionError: undefined }));
+            break;
+          case "session-revoked":
+            clearStoredSession(getBrowserStorage());
+            break;
+          default: {
+            const exhaustive: never = effect;
+            return exhaustive;
+          }
+        }
+      }
+    },
+    [setState],
+  );
+
+  useEffect(() => {
+    if (client.pendingEffects.length > 0) {
+      interpretWebEffects(client.pendingEffects);
+      dispatch({ type: "effects-drained" });
+    }
+  }, [client.pendingEffects, interpretWebEffects]);
+
   useEffect(() => {
     if (!state.session) {
       return;
@@ -627,7 +694,7 @@ export default function App() {
 
         setState((current) => ({
           ...current,
-          realtimeError: error.message,
+          operatorSessionError: error.message,
         }));
       },
       onMessage: (message: ServerSignalingMessage) => {
@@ -636,191 +703,7 @@ export default function App() {
         }
 
         void mediaControllerRef.current?.handleServerMessage(message);
-
-        if (message.type === "chat:message") {
-          const current = stateRef.current;
-          const msg = message.payload;
-          setChatMessages((prev) => {
-            const channelMsgs = prev[msg.channelId] ?? [];
-            if (channelMsgs.some((existing) => existing.id === msg.id)) {
-              return prev;
-            }
-            return { ...prev, [msg.channelId]: [...channelMsgs, msg] };
-          });
-          if (msg.userId !== current.session?.user.id) {
-            playNotificationSound("chatMessage");
-          }
-          if (chatOpenRef.current !== msg.channelId && msg.userId !== current.session?.user.id) {
-            setUnreadCounts((prev) => ({
-              ...prev,
-              [msg.channelId]: (prev[msg.channelId] ?? 0) + 1,
-            }));
-            const channelName =
-              current.session?.channels?.find((c) => c.id === msg.channelId)?.name ?? "Chat";
-            const channelId = msg.channelId;
-            toast(`${channelName}: ${msg.username}`, {
-              description: msg.text.length > 80 ? msg.text.slice(0, 80) + "…" : msg.text,
-              duration: 4000,
-              action: {
-                label: "Open",
-                onClick: () => setChatOpen(channelId),
-              },
-            });
-          }
-          return;
-        }
-
-        if (message.type === "chat:history") {
-          setChatMessages((prev) => ({
-            ...prev,
-            [message.payload.channelId]: message.payload.messages,
-          }));
-          return;
-        }
-
-        setState((current) => {
-          if (message.type === "session:ready") {
-            if (message.payload.groups) {
-              setGroups(message.payload.groups);
-            }
-
-            return {
-              ...current,
-              operatorState: message.payload.operatorState,
-              realtimeError: undefined,
-              session: current.session
-                ? {
-                    ...current.session,
-                    channels: message.payload.channels,
-                    user: message.payload.user,
-                  }
-                : current.session,
-              status: current.status
-                ? {
-                    ...current.status,
-                    connectedUsers: message.payload.connectedUsers,
-                  }
-                : current.status,
-            };
-          }
-
-          if (message.type === "presence:update") {
-            return {
-              ...current,
-              status: current.status
-                ? {
-                    ...current.status,
-                    connectedUsers: message.payload.connectedUsers,
-                  }
-                : current.status,
-            };
-          }
-
-          if (message.type === "operator-state") {
-            return {
-              ...current,
-              operatorState: message.payload,
-              realtimeError: undefined,
-            };
-          }
-
-          if (message.type === "signal:error") {
-            if (message.payload.code === "unauthorized") {
-              clearStoredSession(getBrowserStorage());
-            }
-
-            return {
-              ...current,
-              realtimeError: message.payload.message,
-            };
-          }
-
-          if (message.type === "force-muted") {
-            const notice =
-              message.payload.reason === "channel"
-                ? "An admin unlatched a channel you were talking on."
-                : "An admin has force-muted your microphone.";
-
-            setForceMuteNotice(notice);
-            setTimeout(() => setForceMuteNotice(undefined), 5000);
-          }
-
-          if (message.type === "allpage:active") {
-            setAllPageActive(message.payload);
-            playNotificationSound("allpage");
-          }
-
-          if (message.type === "allpage:inactive") {
-            setAllPageActive(undefined);
-          }
-
-          if (message.type === "signal:incoming") {
-            setIncomingSignals((prev) => [
-              ...prev,
-              {
-                signalId: message.payload.signalId,
-                signalType: message.payload.signalType,
-                fromUsername: message.payload.fromUsername,
-                targetChannelId: message.payload.targetChannelId,
-              },
-            ]);
-            playSignalTone(message.payload.signalType);
-          }
-
-          if (message.type === "signal:cleared") {
-            setIncomingSignals((prev) => prev.filter((s) => s.signalId !== message.payload.signalId));
-          }
-
-          if (message.type === "online:users") {
-            setOnlineUsers(message.payload.users);
-          }
-
-          if (message.type === "direct:incoming") {
-            setIncomingCall({
-              callId: message.payload.callId,
-              fromUserId: message.payload.fromUserId,
-              fromUsername: message.payload.fromUsername,
-            });
-            playNotificationSound("directCall");
-          }
-
-          if (message.type === "direct:active") {
-            setIncomingCall(null);
-            setDirectCall({
-              callId: message.payload.callId,
-              peerUserId: message.payload.peerUserId,
-              peerUsername: message.payload.peerUsername,
-              state: "active",
-            });
-          }
-
-          if (message.type === "direct:ended") {
-            setDirectCall(null);
-            setIncomingCall(null);
-          }
-
-          if (message.type === "ifb:active") {
-            setIFBState({
-              fromUserId: message.payload.fromUserId,
-              fromUsername: message.payload.fromUsername,
-              duckLevel: message.payload.duckLevel,
-            });
-          }
-
-          if (message.type === "ifb:inactive") {
-            setIFBState(null);
-          }
-
-          if (message.type === "recording:state") {
-            setRecordingActiveIds(message.payload.activeChannelIds);
-          }
-
-          if (message.type === "tally:update") {
-            setTallySources(message.payload.sources);
-          }
-
-          return current;
-        });
+        dispatch({ type: "message", message });
       },
       sessionToken: state.session.sessionToken,
     });
@@ -890,9 +773,7 @@ export default function App() {
       resetLevels();
       setRemoteTalkers([]);
       setConnectionQuality(undefined);
-      setOnlineUsers([]);
-      setDirectCall(null);
-      setIncomingCall(null);
+      dispatch({ type: "reset-projection" });
     };
   }, [state.session?.sessionToken]);
 
@@ -1290,7 +1171,7 @@ export default function App() {
           return;
         }
         if (chatOpen) {
-          setChatOpen(null);
+          setState((current) => ({ ...current, chatOpen: null }));
           return;
         }
         if (settingsOpen) {
@@ -1394,7 +1275,7 @@ export default function App() {
       loginError: undefined,
       loginPending: true,
       operatorState: undefined,
-      realtimeError: undefined,
+      operatorSessionError: undefined,
       realtimeState: "connecting",
     }));
 
@@ -1422,7 +1303,7 @@ export default function App() {
       });
 
       if (payload.groups) {
-        setGroups(payload.groups);
+        setState((current) => ({ ...current, groups: payload.groups }));
       }
 
       // Apply server-stored preferences if they exist
@@ -1489,7 +1370,7 @@ export default function App() {
     }
     clearStoredSession(getBrowserStorage());
     setSettingsOpen(false);
-    setState(initialState);
+    dispatch({ type: "replace", update: createWebClientState });
   }
 
   async function handleSaveProfile(): Promise<void> {
@@ -1615,7 +1496,7 @@ export default function App() {
       setAudioError(undefined);
       setState((current) => ({
         ...current,
-        realtimeError: undefined,
+        operatorSessionError: undefined,
       }));
       setPreferredListenChannelIds((current) =>
         listening
@@ -1626,7 +1507,7 @@ export default function App() {
     } catch (error) {
       setState((current) => ({
         ...current,
-        realtimeError: error instanceof Error ? error.message : "Unable to update listen state.",
+        operatorSessionError: error instanceof Error ? error.message : "Unable to update listen state.",
       }));
     }
   }
@@ -1645,13 +1526,13 @@ export default function App() {
       setAudioError(undefined);
       setState((current) => ({
         ...current,
-        realtimeError: undefined,
+        operatorSessionError: undefined,
       }));
       realtimeClientRef.current?.startTalk([channelId]);
     } catch (error) {
       setState((current) => ({
         ...current,
-        realtimeError: error instanceof Error ? error.message : "Unable to start talking.",
+        operatorSessionError: error instanceof Error ? error.message : "Unable to start talking.",
       }));
     }
   }
@@ -1672,7 +1553,7 @@ export default function App() {
     } catch (error) {
       setState((current) => ({
         ...current,
-        realtimeError: error instanceof Error ? error.message : "Unable to stop talking.",
+        operatorSessionError: error instanceof Error ? error.message : "Unable to stop talking.",
       }));
     }
   }
@@ -1711,11 +1592,10 @@ export default function App() {
   }
 
   function openChat(channelId: string): void {
-    setChatOpen(channelId);
-    setUnreadCounts((prev) => {
-      const next = { ...prev };
-      delete next[channelId];
-      return next;
+    setState((current) => {
+      const nextUnread = { ...current.unreadCounts };
+      delete nextUnread[channelId];
+      return { ...current, chatOpen: channelId, unreadCounts: nextUnread };
     });
   }
 
@@ -1749,12 +1629,15 @@ export default function App() {
     realtimeClientRef.current?.requestDirectCall(targetUserId);
     const targetUser = onlineUsers.find((u) => u.id === targetUserId);
 
-    setDirectCall({
-      callId: "",
-      peerUserId: targetUserId,
-      peerUsername: targetUser?.username ?? "Unknown",
-      state: "requesting",
-    });
+    setState((current) => ({
+      ...current,
+      directCall: {
+        callId: "",
+        peerUserId: targetUserId,
+        peerUsername: targetUser?.username ?? "Unknown",
+        state: "requesting",
+      },
+    }));
   }
 
   function acceptIncomingCall(): void {
@@ -1771,7 +1654,7 @@ export default function App() {
     }
 
     realtimeClientRef.current?.rejectDirectCall(incomingCall.callId);
-    setIncomingCall(null);
+    setState((current) => ({ ...current, incomingCall: null }));
   }
 
   function endCurrentDirectCall(): void {
@@ -1780,7 +1663,7 @@ export default function App() {
     }
 
     realtimeClientRef.current?.endDirectCall(directCall.callId);
-    setDirectCall(null);
+    setState((current) => ({ ...current, directCall: null }));
   }
 
   const callableUsers = onlineUsers.filter(
@@ -1968,12 +1851,12 @@ export default function App() {
                     </div>
                   ) : null}
 
-                  {state.realtimeError ? (
+                  {state.operatorSessionError ? (
                     <div
                       className="rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
                       role="alert"
                     >
-                      {state.realtimeError}
+                      {state.operatorSessionError}
                     </div>
                   ) : null}
                 </CardContent>
@@ -3171,9 +3054,9 @@ export default function App() {
                   </div>
                 </div>
 
-                {state.realtimeError ? (
+                {state.operatorSessionError ? (
                   <div className="rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning">
-                    {state.realtimeError}
+                    {state.operatorSessionError}
                   </div>
                 ) : null}
               </CardContent>
@@ -3226,7 +3109,7 @@ export default function App() {
         return (
           <SidePanel
             icon={<MessageCircle className="h-4 w-4 text-muted-foreground" />}
-            onClose={() => setChatOpen(null)}
+            onClose={() => setState((current) => ({ ...current, chatOpen: null }))}
             open
             subtitle="Chat"
             title={channelName}
