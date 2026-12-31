@@ -649,6 +649,9 @@ export default function App() {
           case "session-error-clear":
             setState((current) => ({ ...current, operatorSessionError: undefined }));
             break;
+          case "connection-lost":
+            // Web does not play a connection-lost cue.
+            break;
           case "session-revoked":
             clearStoredSession(getBrowserStorage());
             break;
@@ -682,10 +685,7 @@ export default function App() {
           return;
         }
 
-        setState((current) => ({
-          ...current,
-          realtimeState,
-        }));
+        dispatch({ type: "connection-state", realtimeState });
       },
       onError: (error) => {
         if (!active) {

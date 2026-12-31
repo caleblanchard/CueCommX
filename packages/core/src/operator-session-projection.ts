@@ -15,6 +15,8 @@ import type {
   TallySourceState,
 } from "@cuecommx/protocol";
 
+import type { RealtimeConnectionState } from "./realtime-client.js";
+
 export type OperatorActiveCall = DirectCallActiveMessage["payload"] & {
   readonly state: "requesting" | "ringing" | "active";
 };
@@ -48,7 +50,7 @@ export interface OperatorProjectionState {
 
 export type OperatorSessionClientState = OperatorProjectionState &
   OperatorChatUIState &
-  OperatorBootstrapState;
+  OperatorBootstrapState & { readonly realtimeState: RealtimeConnectionState };
 
 /** Platform-neutral presentation cues; each operator client interprets them. */
 export type OperatorSessionEffect =
@@ -57,6 +59,7 @@ export type OperatorSessionEffect =
   | { readonly kind: "session-error-clear" }
   | { readonly kind: "allpage-active" }
   | { readonly kind: "signal-incoming"; readonly signalType: CallSignalType }
+  | { readonly kind: "connection-lost" }
   | { readonly kind: "direct-incoming" }
   | { readonly kind: "chat-sound" }
   | {
@@ -81,6 +84,7 @@ export type OperatorStateUpdate<S extends object> = S | ((current: S) => S);
 
 export type OperatorClientAction<S extends object> =
   | { readonly type: "message"; readonly message: ServerSignalingMessage }
+  | { readonly type: "connection-state"; readonly realtimeState: RealtimeConnectionState }
   | { readonly type: "set"; readonly update: OperatorStateUpdate<S> }
   | { readonly type: "reset-projection" }
   | { readonly type: "replace"; readonly update: (current: S) => S }
@@ -119,6 +123,16 @@ export function operatorClientReducer<S extends OperatorSessionClientState>(
     case "message": {
       const { state, effects } = reduceOperatorSessionProjection(current.state, action.message);
       return { state, pendingEffects: [...current.pendingEffects, ...effects] };
+    }
+    case "connection-state": {
+      const lost =
+        current.state.realtimeState === "connected" && action.realtimeState !== "connected";
+      return {
+        state: { ...current.state, realtimeState: action.realtimeState },
+        pendingEffects: lost
+          ? [...current.pendingEffects, { kind: "connection-lost" }]
+          : current.pendingEffects,
+      };
     }
     case "set": {
       const state =

@@ -42,6 +42,7 @@ const baseState: TestClientState = {
   ...createOperatorProjectionState(),
   ...createOperatorChatUIState(),
   loading: false,
+  realtimeState: "idle",
   session: {
     success: true,
     protocolVersion: 1,
@@ -101,6 +102,7 @@ describe("Operator-session projection", () => {
       ...createOperatorProjectionState(),
       ...createOperatorChatUIState(),
       loading: true,
+      realtimeState: "idle",
     };
     const ready = reduce(
       {
@@ -325,7 +327,7 @@ describe("Operator-session projection", () => {
 describe("Operator client store reducer", () => {
   it("chains queued messages atomically and accumulates their effects", () => {
     const store = {
-      state: { ...createOperatorProjectionState(), ...createOperatorChatUIState(), loading: false } as TestClientState,
+      state: { ...createOperatorProjectionState(), ...createOperatorChatUIState(), loading: false, realtimeState: "idle" } as TestClientState,
       pendingEffects: [],
     };
     const first = operatorClientReducer(store, {
@@ -352,7 +354,7 @@ describe("Operator client store reducer", () => {
 
   it("preserves pending effects across view updates", () => {
     const store = {
-      state: { ...createOperatorProjectionState(), ...createOperatorChatUIState(), loading: true } as TestClientState,
+      state: { ...createOperatorProjectionState(), ...createOperatorChatUIState(), loading: true, realtimeState: "idle" } as TestClientState,
       pendingEffects: [],
     };
     const afterMessage = operatorClientReducer(store, {
@@ -376,6 +378,25 @@ describe("Operator client store reducer", () => {
     });
     expect(replaced.state.loading).toBe(true);
     expect(replaced.pendingEffects).toEqual([{ kind: "allpage-active" }]);
+  });
+
+  it("emits connection-lost only on a connected-to-disconnected transition", () => {
+    const connected = operatorClientReducer(
+      { state: { ...baseState, realtimeState: "idle" }, pendingEffects: [] },
+      { type: "connection-state", realtimeState: "connected" },
+    );
+    expect(connected.pendingEffects).toEqual([]);
+    const dropped = operatorClientReducer(connected, {
+      type: "connection-state",
+      realtimeState: "reconnecting",
+    });
+    expect(dropped.state.realtimeState).toBe("reconnecting");
+    expect(dropped.pendingEffects).toEqual([{ kind: "connection-lost" }]);
+    const stillDown = operatorClientReducer(dropped, {
+      type: "connection-state",
+      realtimeState: "idle",
+    });
+    expect(stillDown.pendingEffects).toEqual([{ kind: "connection-lost" }]);
   });
 
   it("resets projection and drops pending effects atomically", () => {
@@ -411,6 +432,7 @@ describe("Operator client store reducer", () => {
         ...createOperatorProjectionState(),
         ...createOperatorChatUIState(),
         loading: true,
+        realtimeState: "idle",
         session: undefined,
         status: undefined,
       }),

@@ -1139,6 +1139,9 @@ export default function App() {
           case "session-error-clear":
             setState((current) => ({ ...current, operatorSessionError: undefined }));
             break;
+          case "connection-lost":
+            queueHapticFeedback(() => triggerConnectionLostHaptic());
+            break;
           case "chat-sound":
           case "session-revoked":
             // Mobile has no web audio cues and does not persist session tokens.
@@ -1173,7 +1176,7 @@ export default function App() {
           return;
         }
 
-        setState((current) => ({ ...current, realtimeState }));
+        dispatch({ type: "connection-state", realtimeState });
       },
       onError: (error) => {
         if (!active) {
@@ -1929,10 +1932,7 @@ export default function App() {
     }
     announcedRealtimeStateRef.current = state.realtimeState;
     AccessibilityInfo.announceForAccessibility(getConnectionBadge(state.realtimeState).label);
-    if (previous === "connected" && state.realtimeState !== "connected") {
-      queueHapticFeedback(() => triggerConnectionLostHaptic());
-    }
-  }, [state.realtimeState, queueHapticFeedback]);
+  }, [state.realtimeState]);
 
   useEffect(() => {
     const error = audioError ?? state.serverError ?? state.loginError ?? state.operatorSessionError;
