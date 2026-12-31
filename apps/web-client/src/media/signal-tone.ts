@@ -158,7 +158,11 @@ function playTone(config: ToneConfig, volumeOverride?: number): void {
 }
 
 export function playNotificationSound(event: NotificationEvent): void {
-  if (!currentSettings.enabled || !currentSettings.enabledEvents[event]) {
+  if (
+    typeof AudioContext === "undefined" ||
+    !currentSettings.enabled ||
+    !currentSettings.enabledEvents[event]
+  ) {
     return;
   }
 

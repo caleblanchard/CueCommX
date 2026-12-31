@@ -1,7 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import * as Notifications from "expo-notifications";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import Slider from "@react-native-community/slider";
 import {
   AccessibilityInfo,
@@ -47,20 +47,27 @@ import {
   ListOrdered,
 } from "lucide-react-native";
 
-import { CueCommXRealtimeClient, type RealtimeConnectionState } from "@cuecommx/core";
+import {
+  createOperatorChatUIState,
+  createOperatorProjectionState,
+  CueCommXRealtimeClient,
+  operatorClientReducer,
+  resetOperatorSessionProjection,
+  type OperatorBootstrapState,
+  type OperatorChatUIState,
+  type OperatorProjectionState,
+  type OperatorSessionEffect,
+  type OperatorStateUpdate,
+  type RealtimeConnectionState,
+} from "@cuecommx/core";
 import type {
-  AuthSuccessResponse,
   CallSignalType,
   ChannelInfo,
   ChannelPermission,
   ChatMessagePayload,
   ConnectionQuality,
   DiscoveryResponse,
-  GroupInfo,
-  OperatorState,
   ServerSignalingMessage,
-  StatusResponse,
-  TallySourceState,
 } from "@cuecommx/protocol";
 
 import { resolveTalkGesture, type MobileTalkMode } from "./src/mobile-controls";
@@ -116,25 +123,29 @@ import {
 import DraggableFlatList, { ScaleDecorator, type RenderItemParams } from "react-native-draggable-flatlist";
 import notices from "./third-party-notices.json";
 
-interface ViewState {
+interface MobileClientState
+  extends OperatorProjectionState,
+    OperatorChatUIState,
+    OperatorBootstrapState {
   discovery?: DiscoveryResponse;
   loginError?: string;
   loginPending: boolean;
-  operatorState?: OperatorState;
-  realtimeError?: string;
+  operatorSessionError?: string;
   realtimeState: RealtimeConnectionState;
   serverBaseUrl?: string;
   serverError?: string;
   serverLoading: boolean;
-  session?: AuthSuccessResponse;
-  status?: StatusResponse;
 }
 
-const initialState: ViewState = {
-  loginPending: false,
-  realtimeState: "idle",
-  serverLoading: false,
-};
+function createMobileClientState(): MobileClientState {
+  return {
+    ...createOperatorProjectionState(),
+    ...createOperatorChatUIState(),
+    loginPending: false,
+    realtimeState: "idle",
+    serverLoading: false,
+  };
+}
 
 // Configure how incoming local notifications are displayed
 Notifications.setNotificationHandler({
@@ -700,7 +711,29 @@ export default function App() {
   const insets = useSafeAreaInsets();
   const isLandscape = windowWidth > windowHeight;
   const isTablet = Math.min(windowWidth, windowHeight) >= 600;
-  const [state, setState] = useState<ViewState>(initialState);
+  const [client, dispatch] = useReducer(operatorClientReducer, {
+    state: createMobileClientState(),
+    pendingEffects: [],
+  });
+  const state = client.state;
+  const setState = useCallback(
+    (update: OperatorStateUpdate<MobileClientState>) => dispatch({ type: "set", update }),
+    [],
+  );
+  const {
+    groups,
+    onlineUsers,
+    allPageActive,
+    incomingSignals,
+    directCall,
+    incomingCall,
+    ifbState,
+    chatMessages,
+    chatOpen,
+    unreadCounts,
+    recordingActiveIds,
+    tallySources,
+  } = state;
   const [serverUrlInput, setServerUrlInput] = useState("");
   const [username, setUsername] = useState("");
   const [pin, setPin] = useState("");
@@ -727,42 +760,17 @@ export default function App() {
   const [connectionQuality, setConnectionQuality] = useState<ConnectionQuality | null>(null);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string>();
-  const [allPageActive, setAllPageActive] = useState<{ userId: string; username: string } | undefined>();
-  const [recordingActiveIds, setRecordingActiveIds] = useState<string[]>([]);
-  const [tallySources, setTallySources] = useState<TallySourceState[]>([]);
-  const [incomingSignals, setIncomingSignals] = useState<Array<{ signalId: string; signalType: CallSignalType; fromUsername: string; targetChannelId?: string }>>([]);
-  const [onlineUsers, setOnlineUsers] = useState<Array<{ id: string; username: string }>>([]);
-  const [directCall, setDirectCall] = useState<{
-    callId: string;
-    peerUserId: string;
-    peerUsername: string;
-    state: "requesting" | "ringing" | "active";
-  } | null>(null);
-  const [incomingCall, setIncomingCall] = useState<{
-    callId: string;
-    fromUserId: string;
-    fromUsername: string;
-  } | null>(null);
-  const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | undefined>();
   const [channelOrder, setChannelOrder] = useState<string[]>([]);
   const [arrangeChannelsOpen, setArrangeChannelsOpen] = useState(false);
   const [noticesOpen, setNoticesOpen] = useState(false);
   const [noticesSearch, setNoticesSearch] = useState("");
-  const [ifbState, setIFBState] = useState<{
-    fromUserId: string;
-    fromUsername: string;
-    duckLevel: number;
-  } | null>(null);
+  const [activeTab, setActiveTab] = useState<"channels" | "settings">("channels");
   const [duckingEnabled, setDuckingEnabled] = useState(true);
   const [voxEnabled, setVoxEnabled] = useState(false);
   const [voxThreshold, setVoxThreshold] = useState(15);
   const [preflightStep, setPreflightStep] = useState<"idle" | "recording" | "done">("idle");
   const [preflightPassed, setPreflightPassed] = useState<boolean | undefined>();
-  const [activeTab, setActiveTab] = useState<"channels" | "settings">("channels");
-  const [chatMessages, setChatMessages] = useState<Record<string, ChatMessagePayload[]>>({});
-  const [chatOpen, setChatOpen] = useState<string | null>(null);
-  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [chatInput, setChatInput] = useState("");
   const chatListRef = useRef<FlatList<ChatMessagePayload>>(null);
   const notifPermissionGrantedRef = useRef(false);
@@ -856,28 +864,31 @@ export default function App() {
     });
   }
 
-  function queueHapticFeedback(operation: () => Promise<void>): void {
-    if (!hapticsAvailable) {
-      return;
-    }
+  const queueHapticFeedback = useCallback(
+    (operation: () => Promise<void>): void => {
+      if (!hapticsAvailable) {
+        return;
+      }
 
-    deferMobileOperation(
-      operation,
-      (error: unknown) => {
-        setHapticsAvailable(false);
-        setRuntimeNotice(
-          `${getRuntimeMessage(error, "CueCommX haptics are unavailable in this build.")} Haptics will stay off for this session.`,
-        );
-      },
-      // Use setTimeout instead of InteractionManager.runAfterInteractions: in
-      // React Native's New Architecture (0.79+) interaction tracking can leave
-      // a stale handle open during a press sequence, causing runAfterInteractions
-      // callbacks to queue indefinitely and block subsequent UI events.
-      (task) => {
-        setTimeout(task, 0);
-      },
-    );
-  }
+      deferMobileOperation(
+        operation,
+        (error: unknown) => {
+          setHapticsAvailable(false);
+          setRuntimeNotice(
+            `${getRuntimeMessage(error, "CueCommX haptics are unavailable in this build.")} Haptics will stay off for this session.`,
+          );
+        },
+        // Use setTimeout instead of InteractionManager.runAfterInteractions: in
+        // React Native's New Architecture (0.79+) interaction tracking can leave
+        // a stale handle open during a press sequence, causing runAfterInteractions
+        // callbacks to queue indefinitely and block subsequent UI events.
+        (task) => {
+          setTimeout(task, 0);
+        },
+      );
+    },
+    [hapticsAvailable],
+  );
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", setAppLifecycleState);
@@ -902,7 +913,7 @@ export default function App() {
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
       const channelId = response.notification.request.content.data?.channelId;
       if (typeof channelId === "string") {
-        setChatOpen(channelId);
+        setState((current) => ({ ...current, chatOpen: channelId }));
       }
     });
 
@@ -911,7 +922,7 @@ export default function App() {
       if (!response) return;
       const channelId = response.notification.request.content.data?.channelId;
       if (typeof channelId === "string") {
-        setChatOpen(channelId);
+        setState((current) => ({ ...current, chatOpen: channelId }));
       }
     });
 
@@ -1086,6 +1097,72 @@ export default function App() {
   ]);
 
 
+  const interpretMobileEffects = useCallback(
+    (effects: readonly OperatorSessionEffect[]) => {
+      for (const effect of effects) {
+        switch (effect.kind) {
+          case "force-muted":
+            setRuntimeNotice(
+              effect.reason === "user"
+                ? "An admin has force-muted your microphone"
+                : "An admin unlatched channel audio",
+            );
+            break;
+          case "allpage-active":
+            queueHapticFeedback(() => triggerAllPageHaptic());
+            break;
+          case "signal-incoming":
+            queueHapticFeedback(() => triggerCallSignalHaptic());
+            break;
+          case "direct-incoming":
+            queueHapticFeedback(() => triggerDirectCallHaptic());
+            break;
+          case "chat-alert": {
+            Vibration.vibrate(50);
+            if (notifPermissionGrantedRef.current) {
+              const { channelId, text, username } = effect.message;
+              void Notifications.scheduleNotificationAsync({
+                content: {
+                  title: `${effect.channelName}: ${username}`,
+                  body: text.length > 100 ? text.slice(0, 100) + "…" : text,
+                  sound: true,
+                  data: { channelId },
+                },
+                trigger: null,
+              });
+            }
+            break;
+          }
+          case "session-error":
+            setState((current) => ({ ...current, operatorSessionError: effect.message }));
+            break;
+          case "session-error-clear":
+            setState((current) => ({ ...current, operatorSessionError: undefined }));
+            break;
+          case "connection-lost":
+            queueHapticFeedback(() => triggerConnectionLostHaptic());
+            break;
+          case "chat-sound":
+          case "session-revoked":
+            // Mobile has no web audio cues and does not persist session tokens.
+            break;
+          default: {
+            const exhaustive: never = effect;
+            return exhaustive;
+          }
+        }
+      }
+    },
+    [queueHapticFeedback, setState],
+  );
+
+  useEffect(() => {
+    if (client.pendingEffects.length > 0) {
+      interpretMobileEffects(client.pendingEffects);
+      dispatch({ type: "effects-drained" });
+    }
+  }, [client.pendingEffects, interpretMobileEffects]);
+
   useEffect(() => {
     if (!state.session || !state.serverBaseUrl) {
       return;
@@ -1099,12 +1176,7 @@ export default function App() {
           return;
         }
 
-        setState((current) => {
-          if (current.realtimeState === "connected" && realtimeState !== "connected") {
-            queueHapticFeedback(() => triggerConnectionLostHaptic());
-          }
-          return { ...current, realtimeState };
-        });
+        dispatch({ type: "connection-state", realtimeState });
       },
       onError: (error) => {
         if (!active) {
@@ -1113,7 +1185,7 @@ export default function App() {
 
         setState((current) => ({
           ...current,
-          realtimeError: error.message,
+          operatorSessionError: error.message,
         }));
       },
       onMessage: (message: ServerSignalingMessage) => {
@@ -1122,185 +1194,7 @@ export default function App() {
         }
 
         void mediaControllerRef.current?.handleServerMessage(message);
-
-        setState((current) => {
-          if (message.type === "session:ready") {
-            if (message.payload.groups) {
-              setGroups(message.payload.groups);
-            }
-
-            return {
-              ...current,
-              operatorState: message.payload.operatorState,
-              realtimeError: undefined,
-              session: current.session
-                ? {
-                    ...current.session,
-                    channels: message.payload.channels,
-                    user: message.payload.user,
-                  }
-                : current.session,
-              status: current.status
-                ? {
-                    ...current.status,
-                    connectedUsers: message.payload.connectedUsers,
-                  }
-                : current.status,
-            };
-          }
-
-          if (message.type === "presence:update") {
-            return {
-              ...current,
-              status: current.status
-                ? {
-                    ...current.status,
-                    connectedUsers: message.payload.connectedUsers,
-                  }
-                : current.status,
-            };
-          }
-
-          if (message.type === "operator-state") {
-            return {
-              ...current,
-              operatorState: message.payload,
-              realtimeError: undefined,
-            };
-          }
-
-          if (message.type === "signal:error") {
-            return {
-              ...current,
-              realtimeError: message.payload.message,
-            };
-          }
-
-          if (message.type === "force-muted") {
-            const notice =
-              message.payload.reason === "user"
-                ? "An admin has force-muted your microphone"
-                : "An admin unlatched channel audio";
-            setRuntimeNotice(notice);
-          }
-
-          return current;
-        });
-
-        if (message.type === "allpage:active") {
-          setAllPageActive(message.payload);
-          queueHapticFeedback(() => triggerAllPageHaptic());
-        }
-
-        if (message.type === "allpage:inactive") {
-          setAllPageActive(undefined);
-        }
-
-        if (message.type === "signal:incoming") {
-          setIncomingSignals((prev) => [
-            ...prev,
-            {
-              signalId: message.payload.signalId,
-              signalType: message.payload.signalType,
-              fromUsername: message.payload.fromUsername,
-              targetChannelId: message.payload.targetChannelId,
-            },
-          ]);
-          queueHapticFeedback(() => triggerCallSignalHaptic());
-        }
-
-        if (message.type === "signal:cleared") {
-          setIncomingSignals((prev) => prev.filter((s) => s.signalId !== message.payload.signalId));
-        }
-
-        if (message.type === "online:users") {
-          setOnlineUsers(message.payload.users);
-        }
-
-        if (message.type === "direct:incoming") {
-          setIncomingCall({
-            callId: message.payload.callId,
-            fromUserId: message.payload.fromUserId,
-            fromUsername: message.payload.fromUsername,
-          });
-          queueHapticFeedback(() => triggerDirectCallHaptic());
-        }
-
-        if (message.type === "direct:active") {
-          setIncomingCall(null);
-          setDirectCall({
-            callId: message.payload.callId,
-            peerUserId: message.payload.peerUserId,
-            peerUsername: message.payload.peerUsername,
-            state: "active",
-          });
-        }
-
-        if (message.type === "direct:ended") {
-          setDirectCall(null);
-          setIncomingCall(null);
-        }
-
-        if (message.type === "ifb:active") {
-          setIFBState({
-            fromUserId: message.payload.fromUserId,
-            fromUsername: message.payload.fromUsername,
-            duckLevel: message.payload.duckLevel,
-          });
-        }
-
-        if (message.type === "ifb:inactive") {
-          setIFBState(null);
-        }
-
-        if (message.type === "chat:message") {
-          const msg = message.payload;
-          setChatMessages((prev) => {
-            const channelMsgs = prev[msg.channelId] ?? [];
-            return { ...prev, [msg.channelId]: [...channelMsgs, msg] };
-          });
-          if (msg.userId !== state.session?.user.id) {
-            setChatOpen((openChannel) => {
-              if (openChannel !== msg.channelId) {
-                setUnreadCounts((prev) => ({
-                  ...prev,
-                  [msg.channelId]: (prev[msg.channelId] ?? 0) + 1,
-                }));
-                Vibration.vibrate(50);
-                if (notifPermissionGrantedRef.current) {
-                  const channelName =
-                    state.session?.channels?.find((c) => c.id === msg.channelId)?.name ??
-                    "Chat";
-                  void Notifications.scheduleNotificationAsync({
-                    content: {
-                      title: `${channelName}: ${msg.username}`,
-                      body: msg.text.length > 100 ? msg.text.slice(0, 100) + "…" : msg.text,
-                      sound: true,
-                      data: { channelId: msg.channelId },
-                    },
-                    trigger: null,
-                  });
-                }
-              }
-              return openChannel;
-            });
-          }
-        }
-
-        if (message.type === "chat:history") {
-          setChatMessages((prev) => ({
-            ...prev,
-            [message.payload.channelId]: message.payload.messages,
-          }));
-        }
-
-        if (message.type === "recording:state") {
-          setRecordingActiveIds(message.payload.activeChannelIds);
-        }
-
-        if (message.type === "tally:update") {
-          setTallySources(message.payload.sources);
-        }
+        dispatch({ type: "message", message });
       },
       sessionToken: state.session.sessionToken,
     });
@@ -1363,14 +1257,8 @@ export default function App() {
       setMasterVolume(100);
       setRemoteTalkers([]);
       setRuntimeNotice(undefined);
-      setAllPageActive(undefined);
-      setIncomingSignals([]);
-      setOnlineUsers([]);
-      setDirectCall(null);
-      setIncomingCall(null);
-      setGroups([]);
+      dispatch({ type: "reset-projection" });
       setActiveGroupId(undefined);
-      setIFBState(null);
       setVoxEnabled(false);
       setPreflightStep("idle");
       setPreflightPassed(undefined);
@@ -1554,7 +1442,7 @@ export default function App() {
       loginError: undefined,
       loginPending: true,
       operatorState: undefined,
-      realtimeError: undefined,
+      operatorSessionError: undefined,
       realtimeState: "connecting",
       serverError: undefined,
       serverLoading: true,
@@ -1589,7 +1477,7 @@ export default function App() {
         discovery: shell.discovery,
         loginError: undefined,
         loginPending: false,
-        realtimeError: undefined,
+        operatorSessionError: undefined,
         realtimeState: "connecting",
         serverBaseUrl: shell.baseUrl,
         serverLoading: false,
@@ -1608,14 +1496,16 @@ export default function App() {
   }
 
   function handleSignOut(): void {
-    setState((current) => ({
-      ...current,
-      loginError: undefined,
-      operatorState: undefined,
-      realtimeError: undefined,
-      realtimeState: "idle",
-      session: undefined,
-    }));
+    dispatch({
+      type: "replace",
+      update: (current) => ({
+        ...resetOperatorSessionProjection(current),
+        session: undefined,
+        loginError: undefined,
+        operatorSessionError: undefined,
+        realtimeState: "idle",
+      }),
+    });
     setAudioArmed(false);
     setAudioBusy(false);
     setAudioError(undefined);
@@ -1627,15 +1517,8 @@ export default function App() {
     setMasterVolume(100);
     setRemoteTalkers([]);
     setRuntimeNotice(undefined);
-    setAllPageActive(undefined);
-    setIncomingSignals([]);
-    setOnlineUsers([]);
-    setDirectCall(null);
-    setIncomingCall(null);
-    setGroups([]);
     setActiveGroupId(undefined);
     setChannelOrder([]);
-    setIFBState(null);
     setVoxEnabled(false);
     setPreflightStep("idle");
     setPreflightPassed(undefined);
@@ -1748,7 +1631,7 @@ export default function App() {
     if (state.realtimeState !== "connected" || !realtimeClientRef.current) {
       setState((current) => ({
         ...current,
-        realtimeError: "CueCommX needs a live session before mobile controls can change.",
+        operatorSessionError: "CueCommX needs a live session before mobile controls can change.",
       }));
       return undefined;
     }
@@ -1769,11 +1652,10 @@ export default function App() {
   }
 
   function openChat(channelId: string): void {
-    setChatOpen(channelId);
-    setUnreadCounts((prev) => {
-      const next = { ...prev };
-      delete next[channelId];
-      return next;
+    setState((current) => {
+      const nextUnread = { ...current.unreadCounts };
+      delete nextUnread[channelId];
+      return { ...current, chatOpen: channelId, unreadCounts: nextUnread };
     });
   }
 
@@ -1810,13 +1692,13 @@ export default function App() {
       realtimeClient.toggleListen(channelId, listening);
       setState((current) => ({
         ...current,
-        realtimeError: undefined,
+        operatorSessionError: undefined,
       }));
       queueHapticFeedback(() => triggerListenToggleHaptic());
     } catch (error) {
       setState((current) => ({
         ...current,
-        realtimeError:
+        operatorSessionError:
           error instanceof Error ? error.message : "CueCommX could not update mobile listen state.",
       }));
     }
@@ -1855,13 +1737,13 @@ export default function App() {
 
       setState((current) => ({
         ...current,
-        realtimeError: undefined,
+        operatorSessionError: undefined,
       }));
       queueHapticFeedback(() => triggerTalkHaptic(action));
     } catch (error) {
       setState((current) => ({
         ...current,
-        realtimeError:
+        operatorSessionError:
           error instanceof Error ? error.message : "CueCommX could not update mobile talk state.",
       }));
     }
@@ -1895,12 +1777,15 @@ export default function App() {
     realtimeClientRef.current?.requestDirectCall(targetUserId);
     const targetUser = onlineUsers.find((u) => u.id === targetUserId);
 
-    setDirectCall({
-      callId: "",
-      peerUserId: targetUserId,
-      peerUsername: targetUser?.username ?? "Unknown",
-      state: "requesting",
-    });
+    setState((current) => ({
+      ...current,
+      directCall: {
+        callId: "",
+        peerUserId: targetUserId,
+        peerUsername: targetUser?.username ?? "Unknown",
+        state: "requesting",
+      },
+    }));
   }
 
   function acceptIncomingCallHandler(): void {
@@ -1911,13 +1796,13 @@ export default function App() {
   function rejectIncomingCallHandler(): void {
     if (!incomingCall) return;
     realtimeClientRef.current?.rejectDirectCall(incomingCall.callId);
-    setIncomingCall(null);
+    setState((current) => ({ ...current, incomingCall: null }));
   }
 
   function endCurrentDirectCall(): void {
     if (!directCall) return;
     realtimeClientRef.current?.endDirectCall(directCall.callId);
-    setDirectCall(null);
+    setState((current) => ({ ...current, directCall: null }));
   }
 
   function handleStartIFB(targetUserId: string): void {
@@ -2041,7 +1926,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (announcedRealtimeStateRef.current === state.realtimeState) {
+    const previous = announcedRealtimeStateRef.current;
+    if (previous === state.realtimeState) {
       return;
     }
     announcedRealtimeStateRef.current = state.realtimeState;
@@ -2049,13 +1935,13 @@ export default function App() {
   }, [state.realtimeState]);
 
   useEffect(() => {
-    const error = audioError ?? state.serverError ?? state.loginError ?? state.realtimeError;
+    const error = audioError ?? state.serverError ?? state.loginError ?? state.operatorSessionError;
     // Android gets this from accessibilityLiveRegion on the error view.
     if (Platform.OS === "ios" && error && error !== announcedErrorRef.current) {
       AccessibilityInfo.announceForAccessibility(error);
     }
     announcedErrorRef.current = error;
-  }, [audioError, state.serverError, state.loginError, state.realtimeError]);
+  }, [audioError, state.serverError, state.loginError, state.operatorSessionError]);
 
   useEffect(() => {
     if (runtimeNotice) {
@@ -2503,13 +2389,13 @@ export default function App() {
                   <View className="gap-3 px-4 pb-6 pt-4">
 
                     {/* Error banners */}
-                    {state.realtimeError ? (
+                    {state.operatorSessionError ? (
                       <View
                         accessibilityLiveRegion="assertive"
                         accessibilityRole="alert"
                         className="rounded-xl border border-warning/40 bg-warning/10 p-4"
                       >
-                        <Text className="text-sm font-medium leading-6 text-warning">{state.realtimeError}</Text>
+                        <Text className="text-sm font-medium leading-6 text-warning">{state.operatorSessionError}</Text>
                       </View>
                     ) : null}
                     {audioError ? (
@@ -3405,7 +3291,7 @@ export default function App() {
 
         <Modal
           animationType="slide"
-          onRequestClose={() => setChatOpen(null)}
+          onRequestClose={() => setState((current) => ({ ...current, chatOpen: null }))}
           transparent={false}
           visible={chatOpen !== null}
         >
@@ -3428,7 +3314,7 @@ export default function App() {
                   accessibilityRole="button"
                   className="flex-row items-center gap-1 rounded-lg px-3 py-3"
                   hitSlop={8}
-                  onPress={() => setChatOpen(null)}
+                  onPress={() => setState((current) => ({ ...current, chatOpen: null }))}
                 >
                   <ChevronLeft color={mobileColors.primary} size={24} />
                   <Text className="text-sm font-semibold text-primary">Back</Text>
