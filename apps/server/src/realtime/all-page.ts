@@ -1,6 +1,7 @@
 import type { UserInfo } from "@cuecommx/protocol";
 
 import { arraysEqual, sortIds } from "./arrays.js";
+import { rejectOperatorSession } from "./rejection.js";
 import type { StepBuilder } from "./steps.js";
 import type {
   AllPageState,
@@ -29,11 +30,19 @@ export class AllPageFeature {
 
   start(session: CoordinationSession): OperatorSessionCoordinationResult {
     if (session.user.role !== "admin" && session.user.role !== "operator") {
-      return this.context.reject("forbidden", "Only admins and operators can start All-Page.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Only admins and operators can start All-Page.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (this.state) {
-      return this.context.reject("conflict", "An All-Page broadcast is already active.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "conflict",
+        message: "An All-Page broadcast is already active.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     const previousListenStates = new Map<string, string[]>();
@@ -131,11 +140,19 @@ export class AllPageFeature {
     const allPage = this.state;
 
     if (!allPage) {
-      return this.context.reject("invalid-state", "No All-Page broadcast is active.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-state",
+        message: "No All-Page broadcast is active.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (allPage.sessionToken !== session.sessionToken && session.user.role !== "admin") {
-      return this.context.reject("forbidden", "Only the pager or an admin can stop All-Page.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Only the pager or an admin can stop All-Page.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     return this.context.accept((steps) => {

@@ -4,8 +4,8 @@ import { AllPageFeature } from "./all-page.js";
 import { CloseCodes } from "./close-codes.js";
 import { DirectCallFeature } from "./direct-call.js";
 import { IFBFeature } from "./ifb.js";
+import { rejectOperatorSession, UNAUTHENTICATED_MESSAGE } from "./rejection.js";
 import { SignalFeature } from "./signal.js";
-import { buildSignalError } from "./signal-error.js";
 import { sortIds } from "./arrays.js";
 import { StepBuilder } from "./steps.js";
 import type {
@@ -42,7 +42,6 @@ export class OperatorSessionCoordination {
       sessions: this.sessions,
       accept: (build) => this.accept(build),
       noop: () => this.noop(),
-      reject: (code, message, sessionToken) => this.reject(code, message, sessionToken),
       appendMediaRefresh: (steps, sessionToken, reason) => this.appendMediaRefresh(steps, sessionToken, reason),
       appendOperatorState: (steps, sessionToken) => this.appendOperatorState(steps, sessionToken),
       buildOperatorState: (user, priorState) => this.buildOperatorState(user, priorState),
@@ -65,11 +64,14 @@ export class OperatorSessionCoordination {
       const actor = this.sessions.get(input.actorSessionToken);
 
       if (!actor) {
-        return this.reject("unauthorized", "Authenticate the realtime session first.");
+        return rejectOperatorSession({ code: "unauthorized", message: UNAUTHENTICATED_MESSAGE });
       }
 
       if (actor.user.role !== "admin" && actor.user.role !== "operator") {
-        return this.reject("forbidden", "Only admins and operators can perform that action.");
+        return rejectOperatorSession({
+          code: "forbidden",
+          message: "Only admins and operators can perform that action.",
+        });
       }
     }
 
@@ -86,7 +88,7 @@ export class OperatorSessionCoordination {
     const session = this.sessions.get(input.actorSessionToken);
 
     if (!session) {
-      return this.reject("unauthorized", "Authenticate the realtime session first.");
+      return rejectOperatorSession({ code: "unauthorized", message: UNAUTHENTICATED_MESSAGE });
     }
 
     switch (input.command.type) {
@@ -271,21 +273,6 @@ export class OperatorSessionCoordination {
     });
   }
 
-  private appendSignalError(
-    steps: StepBuilder,
-    sessionToken: string,
-    code: RejectionCode | "media-error",
-    message: string,
-    requestId?: string,
-  ): void {
-    steps.push({
-      adapter: "transport",
-      kind: "send",
-      sessionToken,
-      message: buildSignalError(code, message, requestId),
-    });
-  }
-
   private applyListenSet(
     session: CoordinationSession,
     channelId: string,
@@ -294,11 +281,19 @@ export class OperatorSessionCoordination {
     const permission = session.user.channelPermissions.find((entry) => entry.channelId === channelId);
 
     if (!permission) {
-      return this.reject("forbidden", "That channel is not assigned to this operator.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "That channel is not assigned to this operator.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (listening && !permission.canListen) {
-      return this.reject("forbidden", "This operator cannot listen to that channel.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "This operator cannot listen to that channel.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     const nextListenChannelIds = listening
@@ -323,7 +318,11 @@ export class OperatorSessionCoordination {
     mode: "start" | "stop",
   ): OperatorSessionCoordinationResult {
     if (mode === "start" && this.allPage.blocksTalkFor(session.sessionToken)) {
-      return this.reject("forbidden", "Talk is disabled during All-Page broadcast.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Talk is disabled during All-Page broadcast.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     const permissions = new Map(
@@ -334,18 +333,22 @@ export class OperatorSessionCoordination {
       const permission = permissions.get(channelId);
 
       if (!permission || !permission.canTalk) {
-        return this.reject("forbidden", "This operator cannot talk on that channel.", session.sessionToken);
+        return rejectOperatorSession({
+          code: "forbidden",
+          message: "This operator cannot talk on that channel.",
+          sessionToken: session.sessionToken,
+        });
       }
 
       if (mode === "start") {
         const channel = session.channels.find((entry) => entry.id === channelId);
 
         if (channel?.channelType === "program" && channel.sourceUserId !== session.user.id) {
-          return this.reject(
-            "forbidden",
-            "Only the designated source can talk on a program channel.",
-            session.sessionToken,
-          );
+          return rejectOperatorSession({
+            code: "forbidden",
+            message: "Only the designated source can talk on a program channel.",
+            sessionToken: session.sessionToken,
+          });
         }
       }
     }
@@ -433,19 +436,24 @@ export class OperatorSessionCoordination {
     const resolved = this.options.sessionResolver.resolve(sessionToken);
 
     if (!resolved.ok) {
-      return this.reject("unauthorized", resolved.message, sessionToken, true);
+      return rejectOperatorSession({
+        code: "unauthorized",
+        close: { code: CloseCodes.unauthorized, detachReason: "revoked", reason: "Unauthorized" },
+        message: resolved.message,
+        sessionToken,
+      });
     }
 
     const user = resolved.user;
 
     const maxUsers = this.options.maxUsers;
     if (maxUsers !== undefined && maxUsers > 0 && this.sessions.size >= maxUsers) {
-      return this.reject(
-        "capacity-reached",
-        `CueCommX is at capacity (${maxUsers} active session${maxUsers === 1 ? "" : "s"}).`,
+      return rejectOperatorSession({
+        code: "capacity-reached",
+        close: { code: CloseCodes.capacityReached, detachReason: "revoked", reason: "Server at capacity" },
+        message: `CueCommX is at capacity (${maxUsers} active session${maxUsers === 1 ? "" : "s"}).`,
         sessionToken,
-        true,
-      );
+      });
     }
 
     const channels = this.options.database.listAssignedChannels(user.id);
@@ -732,35 +740,6 @@ export class OperatorSessionCoordination {
         this.refreshSessionInPlace(sessionToken, steps);
       }
     });
-  }
-
-  private reject(
-    code: RejectionCode,
-    message: string,
-    sessionToken?: string,
-    disconnect: boolean = false,
-  ): OperatorSessionCoordinationResult {
-    const steps = new StepBuilder();
-
-    if (sessionToken) {
-      this.appendSignalError(steps, sessionToken, code, message);
-      if (disconnect) {
-        steps.push({
-          adapter: "transport",
-          code: code === "capacity-reached" ? CloseCodes.capacityReached : CloseCodes.unauthorized,
-          detachReason: "revoked",
-          kind: "disconnect",
-          reason: code === "capacity-reached" ? "Server at capacity" : "Unauthorized",
-          sessionToken,
-        });
-      }
-    }
-
-    return {
-      decision: "rejected",
-      rejection: { code, message },
-      steps: steps.steps,
-    };
   }
 
   private unlatchChannel(channelId: string): OperatorSessionCoordinationResult {

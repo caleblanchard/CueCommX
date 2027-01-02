@@ -223,7 +223,6 @@ export interface FeatureContext {
   readonly sessions: ReadonlyMap<string, CoordinationSession>;
   accept(build: (steps: StepBuilder) => void): OperatorSessionCoordinationResult;
   noop(): OperatorSessionCoordinationResult;
-  reject(code: RejectionCode, message: string, sessionToken?: string): OperatorSessionCoordinationResult;
   appendMediaRefresh(steps: StepBuilder, sessionToken: string, reason: MediaReason): void;
   appendOperatorState(steps: StepBuilder, sessionToken: string): void;
   buildOperatorState(user: UserInfo, priorState: OperatorState | undefined): OperatorState;

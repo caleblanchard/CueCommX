@@ -2,12 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import type { ChatMessagePayload } from "@cuecommx/protocol";
 
-import { buildSignalError } from "./signal-error.js";
+import { rejectOperatorSession } from "./rejection.js";
 import type {
   OperatorSessionCoordinationResult,
   OperatorSessionCoordinationStep,
   OperatorSessionSummary,
-  RejectionCode,
   TransportSendStep,
 } from "./types.js";
 
@@ -68,11 +67,11 @@ export class ChannelChatModule {
 
   command(command: ChannelChatCommand): OperatorSessionCoordinationResult {
     if (!command.actor.channelIds.includes(command.channelId)) {
-      return this.reject(
-        "forbidden",
-        "You do not have access to this channel.",
-        command.actor.sessionToken,
-      );
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "You do not have access to this channel.",
+        sessionToken: command.actor.sessionToken,
+      });
     }
 
     const chatMessage: ChatMessagePayload = {
@@ -123,23 +122,6 @@ export class ChannelChatModule {
     return {
       decision: "accepted",
       steps,
-    };
-  }
-
-  private reject(
-    code: RejectionCode,
-    message: string,
-    sessionToken: string,
-  ): OperatorSessionCoordinationResult {
-    return {
-      decision: "rejected",
-      rejection: { code, message },
-      steps: [{
-        adapter: "transport",
-        kind: "send",
-        sessionToken,
-        message: buildSignalError(code, message),
-      }],
     };
   }
 }

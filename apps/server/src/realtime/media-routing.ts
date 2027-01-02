@@ -4,17 +4,18 @@ import type {
   TargetedServerMessage,
 } from "../media/service.js";
 
+import { CloseCodes } from "./close-codes.js";
+import { rejectOperatorSession, UNAUTHENTICATED_MESSAGE } from "./rejection.js";
 import type {
   OperatorSessionCoordinationResult,
   OperatorSessionCoordinationStep,
   OperatorSessionMediaRoutingContext,
-  RejectionCode,
   TransportSendStep,
 } from "./types.js";
-import { CloseCodes } from "./close-codes.js";
-import { buildSignalError } from "./signal-error.js";
 
 type MediaRoutingCoordinationStep = Extract<OperatorSessionCoordinationStep, { adapter: "media-routing" }>;
+
+const MEDIA_FAILURE_CLOSE = { code: CloseCodes.mediaFailure } as const;
 
 export interface MediaRoutingModuleOptions {
   mediaService?: RealtimeMediaService;
@@ -56,11 +57,12 @@ export class MediaRoutingModule {
           : this.mediaService.updateOperatorState(session)),
       );
     } catch (mediaError) {
-      return this.reject(
-        "media-error",
-        mediaError instanceof Error ? mediaError.message : "Media routing failed.",
-        step.sessionToken,
-      );
+      return rejectOperatorSession({
+        code: "media-error",
+        close: MEDIA_FAILURE_CLOSE,
+        message: mediaError instanceof Error ? mediaError.message : "Media routing failed.",
+        sessionToken: step.sessionToken,
+      });
     }
   }
 
@@ -74,7 +76,11 @@ export class MediaRoutingModule {
     const session = readSession(input.sessionToken);
 
     if (!session) {
-      return this.reject("unauthorized", "Authenticate the realtime session first.", input.sessionToken);
+      return rejectOperatorSession({
+        code: "unauthorized",
+        message: UNAUTHENTICATED_MESSAGE,
+        sessionToken: input.sessionToken,
+      });
     }
 
     if (!this.mediaService) {
@@ -84,14 +90,13 @@ export class MediaRoutingModule {
     try {
       return this.accept(await this.mediaService.handleRequest(session, input.message));
     } catch (mediaError) {
-      const requestId = input.message.payload.requestId;
-
-      return this.reject(
-        "media-error",
-        mediaError instanceof Error ? mediaError.message : "Media request failed.",
-        input.sessionToken,
-        requestId,
-      );
+      return rejectOperatorSession({
+        code: "media-error",
+        close: MEDIA_FAILURE_CLOSE,
+        message: mediaError instanceof Error ? mediaError.message : "Media request failed.",
+        requestId: input.message.payload.requestId,
+        sessionToken: input.sessionToken,
+      });
     }
   }
 
@@ -111,36 +116,6 @@ export class MediaRoutingModule {
     return {
       decision: "noop",
       steps: [],
-    };
-  }
-
-  private reject(
-    code: RejectionCode,
-    message: string,
-    sessionToken: string,
-    requestId?: string,
-  ): OperatorSessionCoordinationResult {
-    const steps: OperatorSessionCoordinationStep[] = [{
-      adapter: "transport",
-      kind: "send",
-      sessionToken,
-      message: buildSignalError(code, message, requestId),
-    }];
-
-    if (code === "media-error") {
-      steps.push({
-        adapter: "transport",
-        kind: "disconnect",
-        sessionToken,
-        code: CloseCodes.mediaFailure,
-        reason: message,
-      });
-    }
-
-    return {
-      decision: "rejected",
-      rejection: { code, message },
-      steps,
     };
   }
 }
