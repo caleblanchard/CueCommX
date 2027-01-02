@@ -15,12 +15,9 @@ import type {
 import {
   type ChannelInfo,
   type MediaCapabilitiesRequestMessage,
-  type MediaConsumerAvailableMessage,
-  type MediaConsumerClosedMessage,
   type MediaParameterMap,
   type MediaConsumerResumeRequestMessage,
   type MediaConsumerResumedMessage,
-  type MediaConsumerStateMessage,
   type MediaProducerCloseRequestMessage,
   type MediaProducerCreateRequestMessage,
   type MediaProducerCreatedMessage,
@@ -36,7 +33,11 @@ import {
   type UserInfo,
 } from "@cuecommx/protocol";
 
-import { buildDesiredMediaRoutes } from "./routes.js";
+import {
+  createMediaRouteReconciler,
+  type MediaRouteReconciler,
+  type MediaRoutingSession,
+} from "./routes.js";
 
 export interface MediaSessionContext {
   channels: ChannelInfo[];
@@ -81,18 +82,9 @@ export type MediaRequestMessage =
   | MediaProducerCloseRequestMessage
   | MediaConsumerResumeRequestMessage;
 
-interface MediaConsumerRecord {
-  activeChannelIds: string[];
-  consumer: Consumer;
-  producerSessionToken: string;
-  producerUserId: string;
-  producerUsername: string;
-}
-
 interface MediaPeerSession {
   channels: ChannelInfo[];
   connectHost?: string;
-  consumersByProducerSession: Map<string, MediaConsumerRecord>;
   directCallPeerSessionToken?: string;
   ifbPeerSessionToken?: string;
   producer?: Producer;
@@ -129,14 +121,6 @@ function remapIceCandidatesForClient(
     address: announcedHost,
     ip: announcedHost,
   }));
-}
-
-function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-
-  return left.every((value, index) => value === right[index]);
 }
 
 function toWorkerLogLevel(logLevel: CueCommXMediaServiceOptions["logLevel"]): WorkerLogLevel {
@@ -284,6 +268,8 @@ export class CueCommXMediaService implements RealtimeMediaService {
 
   private readyPromise: Promise<void>;
 
+  private readonly reconciler: MediaRouteReconciler<Consumer>;
+
   private router: Router | undefined;
 
   private readonly sessions = new Map<string, MediaPeerSession>();
@@ -291,6 +277,48 @@ export class CueCommXMediaService implements RealtimeMediaService {
   private worker: Worker | undefined;
 
   constructor(private readonly options: CueCommXMediaServiceOptions) {
+    this.reconciler = createMediaRouteReconciler<Consumer>({
+      canConsume: (producerSessionToken) => {
+        const router = this.router;
+        const producer = this.sessions.get(producerSessionToken)?.producer;
+
+        return !!router && !!producer &&
+          router.canConsume({
+            producerId: producer.id,
+            rtpCapabilities: router.rtpCapabilities,
+          });
+      },
+      closeConsumer: (consumer) => consumer.close(),
+      createConsumer: async (listenerSessionToken, producerSessionToken) => {
+        const router = this.router;
+        const listener = this.sessions.get(listenerSessionToken);
+        const producerSession = this.sessions.get(producerSessionToken);
+
+        if (!router || !listener?.recvTransport || !producerSession?.producer) {
+          throw new Error("CueCommX media consumer could not be created.");
+        }
+
+        const consumer = await listener.recvTransport.consume({
+          producerId: producerSession.producer.id,
+          rtpCapabilities: router.rtpCapabilities,
+          paused: true,
+          ignoreDtx: false,
+        });
+
+        console.log(`[CueCommX media] consumer created: ${producerSession.user.username} -> ${listener.user.username} (consumer ${consumer.id.slice(0, 8)})`);
+
+        return {
+          consumer,
+          onClose: (closeListener) => {
+            consumer.on("producerclose", closeListener);
+            consumer.on("transportclose", closeListener);
+          },
+          producerId: producerSession.producer.id,
+          rtpParameters: toMediaRtpParameters(consumer.rtpParameters),
+        };
+      },
+    });
+
     this.readyPromise = this.initialize();
   }
 
@@ -422,11 +450,7 @@ export class CueCommXMediaService implements RealtimeMediaService {
   }
 
   private closeRecvTransport(session: MediaPeerSession): void {
-    for (const record of session.consumersByProducerSession.values()) {
-      record.consumer.close();
-    }
-
-    session.consumersByProducerSession.clear();
+    this.reconciler.closeSession(session.sessionToken);
     session.recvTransport?.close();
     session.recvTransport = undefined;
   }
@@ -464,16 +488,6 @@ export class CueCommXMediaService implements RealtimeMediaService {
     });
   }
 
-  private findConsumerById(session: MediaPeerSession, consumerId: string): MediaConsumerRecord | undefined {
-    for (const record of session.consumersByProducerSession.values()) {
-      if (record.consumer.id === consumerId) {
-        return record;
-      }
-    }
-
-    return undefined;
-  }
-
   private findTransport(session: MediaPeerSession, transportId: string): WebRtcTransport | undefined {
     if (session.sendTransport?.id === transportId) {
       return session.sendTransport;
@@ -490,20 +504,23 @@ export class CueCommXMediaService implements RealtimeMediaService {
     session: MediaPeerSession,
     message: MediaConsumerResumeRequestMessage,
   ): Promise<TargetedServerMessage[]> {
-    const consumerRecord = this.findConsumerById(session, message.payload.consumerId);
+    const consumer = this.reconciler.findConsumer(
+      session.sessionToken,
+      message.payload.consumerId,
+    );
 
-    if (!consumerRecord) {
+    if (!consumer) {
       throw new Error("CueCommX media consumer was not found for this session.");
     }
 
-    await consumerRecord.consumer.resume();
+    await consumer.resume();
 
     console.log(`[CueCommX media] consumer resumed: ${message.payload.consumerId.slice(0, 8)} for ${session.user.username}`);
     const response: MediaConsumerResumedMessage = {
       type: "media:consumer:resumed",
       payload: {
         requestId: message.payload.requestId,
-        consumerId: consumerRecord.consumer.id,
+        consumerId: consumer.id,
       },
     };
 
@@ -710,30 +727,18 @@ export class CueCommXMediaService implements RealtimeMediaService {
     await this.readyPromise;
   }
 
-  private removeConsumer(
-    session: MediaPeerSession,
-    producerSessionToken: string,
-  ): TargetedServerMessage | undefined {
-    const record = session.consumersByProducerSession.get(producerSessionToken);
-
-    if (!record) {
-      return undefined;
-    }
-
-    record.consumer.close();
-    session.consumersByProducerSession.delete(producerSessionToken);
-
-    const message: MediaConsumerClosedMessage = {
-      type: "media:consumer:closed",
-      payload: {
-        consumerId: record.consumer.id,
-      },
-    };
-
-    return {
+  private snapshotSessions(): MediaRoutingSession[] {
+    return [...this.sessions.values()].map((session) => ({
+      directCallPeerSessionToken: session.directCallPeerSessionToken,
+      ifbPeerSessionToken: session.ifbPeerSessionToken,
       sessionToken: session.sessionToken,
-      message,
-    };
+      userId: session.user.id,
+      username: session.user.username,
+      talkChannelIds: session.state.talkChannelIds,
+      listenChannelIds: session.state.listenChannelIds,
+      hasProducer: !!session.producer,
+      hasRecvTransport: !!session.recvTransport,
+    }));
   }
 
   private async reconcileConsumers(): Promise<TargetedServerMessage[]> {
@@ -741,151 +746,13 @@ export class CueCommXMediaService implements RealtimeMediaService {
       return [];
     }
 
-    const notifications: TargetedServerMessage[] = [];
-    const sessionSnapshots = [...this.sessions.values()].map((session) => ({
-      directCallPeerSessionToken: session.directCallPeerSessionToken,
-      ifbPeerSessionToken: session.ifbPeerSessionToken,
-      sessionToken: session.sessionToken,
-      userId: session.user.id,
-      talkChannelIds: session.state.talkChannelIds,
-      listenChannelIds: session.state.listenChannelIds,
-      hasProducer: !!session.producer,
-      hasRecvTransport: !!session.recvTransport,
-    }));
+    const sessionSnapshots = this.snapshotSessions();
 
     console.log(`[CueCommX media] reconcile: ${sessionSnapshots.length} sessions`, sessionSnapshots.map((s) => `${s.userId.slice(0, 8)}(prod=${s.hasProducer},recv=${s.hasRecvTransport},talk=[${s.talkChannelIds}],listen=[${s.listenChannelIds}])`).join(", "));
 
-    const desiredRoutes = buildDesiredMediaRoutes(sessionSnapshots);
+    const notifications = await this.reconciler.reconcile(sessionSnapshots);
 
-    console.log(`[CueCommX media] reconcile: ${desiredRoutes.length} desired route(s)`, desiredRoutes.map((r) => `${r.producerUserId.slice(0, 8)}->[${r.activeChannelIds}]->${r.listenerSessionToken.slice(0, 8)}`).join(", "));
-
-    const desiredRoutesByListener = new Map<string, Map<string, (typeof desiredRoutes)[number]>>();
-
-    for (const route of desiredRoutes) {
-      const perListener = desiredRoutesByListener.get(route.listenerSessionToken) ?? new Map();
-      perListener.set(route.producerSessionToken, route);
-      desiredRoutesByListener.set(route.listenerSessionToken, perListener);
-    }
-
-    for (const session of this.sessions.values()) {
-      const desiredForListener = desiredRoutesByListener.get(session.sessionToken) ?? new Map();
-
-      for (const producerSessionToken of [...session.consumersByProducerSession.keys()]) {
-        const desiredRoute = desiredForListener.get(producerSessionToken);
-
-        if (!desiredRoute) {
-          const closedMessage = this.removeConsumer(session, producerSessionToken);
-
-          if (closedMessage) {
-            notifications.push(closedMessage);
-          }
-
-          continue;
-        }
-
-        const record = session.consumersByProducerSession.get(producerSessionToken);
-        const producerSession = this.sessions.get(producerSessionToken);
-
-        if (!record || !producerSession) {
-          continue;
-        }
-
-        const producerUsername = producerSession.user.username;
-
-        if (
-          arraysEqual(record.activeChannelIds, desiredRoute.activeChannelIds) &&
-          record.producerUsername === producerUsername
-        ) {
-          continue;
-        }
-
-        record.activeChannelIds = desiredRoute.activeChannelIds;
-        record.producerUserId = producerSession.user.id;
-        record.producerUsername = producerUsername;
-
-        const stateMessage: MediaConsumerStateMessage = {
-          type: "media:consumer:state",
-          payload: {
-            consumerId: record.consumer.id,
-            producerUserId: producerSession.user.id,
-            producerUsername,
-            activeChannelIds: desiredRoute.activeChannelIds,
-          },
-        };
-
-        notifications.push({
-          sessionToken: session.sessionToken,
-          message: stateMessage,
-        });
-      }
-
-      for (const route of desiredForListener.values()) {
-        if (session.consumersByProducerSession.has(route.producerSessionToken)) {
-          continue;
-        }
-
-        if (!session.recvTransport) {
-          continue;
-        }
-
-        const producerSession = this.sessions.get(route.producerSessionToken);
-
-        if (!producerSession?.producer) {
-          continue;
-        }
-
-        if (
-          !this.router.canConsume({
-            producerId: producerSession.producer.id,
-            rtpCapabilities: this.router.rtpCapabilities,
-          })
-        ) {
-          continue;
-        }
-
-        const consumer = await session.recvTransport.consume({
-          producerId: producerSession.producer.id,
-          rtpCapabilities: this.router.rtpCapabilities,
-          paused: true,
-          ignoreDtx: false,
-        });
-        const record: MediaConsumerRecord = {
-          activeChannelIds: route.activeChannelIds,
-          consumer,
-          producerSessionToken: route.producerSessionToken,
-          producerUserId: producerSession.user.id,
-          producerUsername: producerSession.user.username,
-        };
-
-        session.consumersByProducerSession.set(route.producerSessionToken, record);
-        consumer.on("producerclose", () => {
-          session.consumersByProducerSession.delete(route.producerSessionToken);
-        });
-        consumer.on("transportclose", () => {
-          session.consumersByProducerSession.delete(route.producerSessionToken);
-        });
-
-        console.log(`[CueCommX media] consumer created: ${producerSession.user.username} -> ${session.user.username} on [${route.activeChannelIds}] (consumer ${consumer.id.slice(0, 8)})`);
-
-        const availableMessage: MediaConsumerAvailableMessage = {
-          type: "media:consumer:available",
-          payload: {
-            consumerId: consumer.id,
-            producerId: producerSession.producer.id,
-            producerUserId: producerSession.user.id,
-            producerUsername: producerSession.user.username,
-            kind: "audio",
-            activeChannelIds: route.activeChannelIds,
-            rtpParameters: toMediaRtpParameters(consumer.rtpParameters),
-          },
-        };
-
-        notifications.push({
-          sessionToken: session.sessionToken,
-          message: availableMessage,
-        });
-      }
-    }
+    console.log(`[CueCommX media] reconcile: ${notifications.length} notification(s)`, notifications.map((n) => `${n.sessionToken.slice(0, 8)}:${n.message.type}`).join(", "));
 
     return notifications;
   }
@@ -906,7 +773,6 @@ export class CueCommXMediaService implements RealtimeMediaService {
     const session: MediaPeerSession = {
       channels: sessionContext.channels,
       connectHost: sessionContext.connectHost,
-      consumersByProducerSession: new Map(),
       directCallPeerSessionToken: sessionContext.directCallPeerSessionToken,
       ifbPeerSessionToken: sessionContext.ifbPeerSessionToken,
       sessionToken: sessionContext.sessionToken,
