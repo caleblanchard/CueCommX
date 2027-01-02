@@ -36,13 +36,12 @@ import type {
   OperatorSessionCommand,
   OperatorSessionDetachReason,
   OutcomeAdapters,
-  RejectionCode,
 } from "./types.js";
 import {
   buildStreamDeckPublicState,
   type StreamDeckPublicState,
 } from "./projections.js";
-import { buildSignalError } from "./signal-error.js";
+import { buildRejectionSignalError, UNAUTHENTICATED_MESSAGE } from "./rejection.js";
 
 export interface RealtimeServiceOptions extends OutcomeAdapters {
   heartbeatIntervalMs?: number;
@@ -380,7 +379,7 @@ export class RealtimeService {
       }
 
       if (!connection.sessionToken) {
-        this.sendSignalError(connection.socket, "unauthorized", "Authenticate the realtime session first.");
+        sendWebSocketMessage(connection.socket, buildRejectionSignalError("unauthorized", UNAUTHENTICATED_MESSAGE));
         return;
       }
 
@@ -397,7 +396,7 @@ export class RealtimeService {
       const command = this.toOperatorSessionCommand(parsed);
 
       if (!command) {
-        this.sendSignalError(connection.socket, "invalid-message", "That realtime message is not supported.");
+        sendWebSocketMessage(connection.socket, buildRejectionSignalError("invalid-message", "That message is not supported."));
         return;
       }
 
@@ -408,10 +407,12 @@ export class RealtimeService {
         command,
       }));
     } catch (error) {
-      this.sendSignalError(
+      sendWebSocketMessage(
         connection.socket,
-        "invalid-message",
-        error instanceof Error ? error.message : "Unable to parse realtime message.",
+        buildRejectionSignalError(
+          "invalid-message",
+          error instanceof Error ? error.message : "Unable to parse message.",
+        ),
       );
     }
   }
@@ -502,7 +503,7 @@ export class RealtimeService {
     const actor = this.coordination.readSessionSummary(sessionToken);
 
     if (!actor) {
-      this.sendSignalError(socket, "unauthorized", "Authenticate the realtime session first.");
+      sendWebSocketMessage(socket, buildRejectionSignalError("unauthorized", UNAUTHENTICATED_MESSAGE));
       return;
     }
 
@@ -654,9 +655,5 @@ export class RealtimeService {
     for (const step of this.chat.bootstrap(participant)) {
       sendWebSocketMessage(socket, step.message);
     }
-  }
-
-  private sendSignalError(target: WebSocket, code: RejectionCode, message: string, requestId?: string): void {
-    sendWebSocketMessage(target, buildSignalError(code, message, requestId));
   }
 }

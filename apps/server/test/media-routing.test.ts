@@ -7,6 +7,7 @@ import type {
 } from "../src/media/service.js";
 import { CloseCodes } from "../src/realtime/close-codes.js";
 import { MediaRoutingModule } from "../src/realtime/media-routing.js";
+import { UNAUTHENTICATED_MESSAGE } from "../src/realtime/rejection.js";
 import type {
   OperatorSessionCoordinationResult,
   OperatorSessionCoordinationStep,
@@ -166,7 +167,7 @@ describe("MediaRoutingModule", () => {
       decision: "rejected",
       rejection: {
         code: "unauthorized",
-        message: "Authenticate the realtime session first.",
+        message: UNAUTHENTICATED_MESSAGE,
       },
     });
     expect(transportMessages(result, "signal:error")).toEqual([{
@@ -174,7 +175,7 @@ describe("MediaRoutingModule", () => {
       type: "signal:error",
       payload: {
         code: "unauthorized",
-        message: "Authenticate the realtime session first.",
+        message: UNAUTHENTICATED_MESSAGE,
       },
     }]);
   });

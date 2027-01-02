@@ -1,3 +1,4 @@
+import { rejectOperatorSession } from "./rejection.js";
 import type { StepBuilder } from "./steps.js";
 import type {
   CoordinationSession,
@@ -35,11 +36,19 @@ export class DirectCallFeature {
 
   request(session: CoordinationSession, targetUserId: string): OperatorSessionCoordinationResult {
     if (targetUserId === session.user.id) {
-      return this.context.reject("invalid-message", "Cannot call yourself.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-message",
+        message: "Cannot call yourself.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (this.forSession(session.sessionToken)) {
-      return this.context.reject("conflict", "You are already in a direct call.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "conflict",
+        message: "You are already in a direct call.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     const target = this.context.findSessionByUserId(targetUserId);
@@ -94,11 +103,19 @@ export class DirectCallFeature {
     const call = this.calls.get(callId);
 
     if (!call || call.state !== "ringing") {
-      return this.context.reject("invalid-state", "No ringing call found with that ID.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-state",
+        message: "No ringing call found with that ID.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (call.targetSessionToken !== session.sessionToken) {
-      return this.context.reject("forbidden", "Only the call target can accept.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Only the call target can accept.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     return this.context.accept((steps) => {
@@ -149,11 +166,19 @@ export class DirectCallFeature {
     const call = this.calls.get(callId);
 
     if (!call) {
-      return this.context.reject("invalid-state", "No call found with that ID.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-state",
+        message: "No call found with that ID.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (call.initiatorSessionToken !== session.sessionToken && call.targetSessionToken !== session.sessionToken) {
-      return this.context.reject("forbidden", "You are not part of this call.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "You are not part of this call.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     return this.context.accept((steps) => {
@@ -165,11 +190,19 @@ export class DirectCallFeature {
     const call = this.calls.get(callId);
 
     if (!call || call.state !== "ringing") {
-      return this.context.reject("invalid-state", "No ringing call found with that ID.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-state",
+        message: "No ringing call found with that ID.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (call.targetSessionToken !== session.sessionToken) {
-      return this.context.reject("forbidden", "Only the call target can reject.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Only the call target can reject.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     return this.context.accept((steps) => {

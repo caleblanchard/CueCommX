@@ -1,3 +1,4 @@
+import { rejectOperatorSession } from "./rejection.js";
 import type { StepBuilder } from "./steps.js";
 import type {
   CoordinationSession,
@@ -19,21 +20,37 @@ export class IFBFeature {
 
   start(session: CoordinationSession, targetUserId: string): OperatorSessionCoordinationResult {
     if (session.user.role !== "admin" && session.user.role !== "operator") {
-      return this.context.reject("forbidden", "Only admins and operators can use IFB.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Only admins and operators can use IFB.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (targetUserId === session.user.id) {
-      return this.context.reject("invalid-message", "Cannot IFB yourself.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-message",
+        message: "Cannot IFB yourself.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (this.state) {
-      return this.context.reject("conflict", "An IFB session is already active.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "conflict",
+        message: "An IFB session is already active.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     const target = this.context.findSessionByUserId(targetUserId);
 
     if (!target) {
-      return this.context.reject("invalid-state", "Target user is not online.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-state",
+        message: "Target user is not online.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     return this.context.accept((steps) => {
@@ -63,11 +80,19 @@ export class IFBFeature {
 
   stop(session: CoordinationSession): OperatorSessionCoordinationResult {
     if (!this.state) {
-      return this.context.reject("invalid-state", "No IFB session is active.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "invalid-state",
+        message: "No IFB session is active.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (this.state.directorSessionToken !== session.sessionToken && session.user.role !== "admin") {
-      return this.context.reject("forbidden", "Only the IFB director or an admin can stop IFB.", session.sessionToken);
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Only the IFB director or an admin can stop IFB.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     return this.context.accept((steps) => {

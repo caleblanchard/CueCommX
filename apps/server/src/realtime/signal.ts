@@ -1,3 +1,4 @@
+import { rejectOperatorSession } from "./rejection.js";
 import type { StepBuilder } from "./steps.js";
 import type {
   ActiveSignal,
@@ -47,11 +48,11 @@ export class SignalFeature {
     command: Extract<OperatorSessionCommand, { type: "signal.send" }>,
   ): OperatorSessionCoordinationResult {
     if (!command.targetChannelId && !command.targetUserId) {
-      return this.context.reject(
-        "invalid-message",
-        "Signal must target a channel or user.",
-        session.sessionToken,
-      );
+      return rejectOperatorSession({
+        code: "invalid-message",
+        message: "Signal must target a channel or user.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     if (command.targetChannelId) {
@@ -60,16 +61,20 @@ export class SignalFeature {
       );
 
       if (!permission?.canTalk && session.user.role !== "admin" && session.user.role !== "operator") {
-        return this.context.reject("forbidden", "Cannot send signal to that channel.", session.sessionToken);
+        return rejectOperatorSession({
+          code: "forbidden",
+          message: "Cannot send signal to that channel.",
+          sessionToken: session.sessionToken,
+        });
       }
     }
 
     if (command.targetUserId && session.user.role !== "admin" && session.user.role !== "operator") {
-      return this.context.reject(
-        "forbidden",
-        "Only admins and operators can signal specific users.",
-        session.sessionToken,
-      );
+      return rejectOperatorSession({
+        code: "forbidden",
+        message: "Only admins and operators can signal specific users.",
+        sessionToken: session.sessionToken,
+      });
     }
 
     return this.context.accept((steps) => {
